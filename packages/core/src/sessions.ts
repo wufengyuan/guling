@@ -1,11 +1,12 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
-import type { HarnessEvent, InstallTarget, KernelDriver, KernelPermissionRequest, KernelProfile, ToolMount } from '@guling/kernel-port';
+import type { HarnessEvent, InstallTarget, KernelDriver, KernelPermissionRequest, KernelProfile, PromptImage, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import type { CredentialService } from './credentials.ts';
 import { DomainError } from './errors.ts';
+import { checkImages, imageRef, type CheckedImage, type ImageInput, type SessionImageStore } from './session-images.ts';
 import type { TenantHmac } from './envelope/ports.ts';
 import { EVENT_PAYLOAD_LIMIT } from './envelope/columns.ts';
 import { assertPresetSupported } from './presets/capabilities.ts';
@@ -357,6 +358,7 @@ export class SessionService {
 
   /** Spec 020 M6: before a session starts or a message reaches the kernel, the tenant's column keys must be usable. */
   private readonly cryptoGate: ((tenantId: string) => Promise<void>) | undefined;
+  private readonly images: SessionImageStore | undefined;
 
   constructor(deps: {
     pool: RuntimePool;
@@ -374,7 +376,10 @@ export class SessionService {
     tx?: Transactor;
     /** `keyring.prepare(tenant, 64)`: throws 503 crypto-unavailable when the column DEK cannot be used. */
     cryptoGate?: (tenantId: string) => Promise<void>;
+    /** Spec 052: message images (encrypted, tenant RLS). Absent: messages with images are refused (503). */
+    images?: SessionImageStore;
   }) {
+    this.images = deps.images;
     this.cryptoGate = deps.cryptoGate;
     this.audit = deps.audit;
     this.tx = deps.tx ?? directTransactor;
@@ -1314,12 +1319,31 @@ export class SessionService {
     return driver;
   }
 
-  /** Queues a message (serial per session, bounded). Resolves when the kernel finished the turn. */
-  async prompt(p: Principal, sessionId: string, text: string): Promise<{ queued: number }> {
+  /**
+   * Queues a message (serial per session, bounded). Resolves when the kernel finished the turn. Spec 052: `images` (≤ 5,
+   * each ≤ 5 MiB, PNG / JPEG / WebP / GIF) go to the kernel only when its adapter declares `promptImages` and the running
+   * instance accepts them (its model declares image input); they are stored encrypted before the turn is queued.
+   */
+  async prompt(p: Principal, sessionId: string, text: string, images: readonly ImageInput[] = []): Promise<{ queued: number }> {
     const s = await this.get(p, sessionId);
-    const queued = await this.enqueue(s, text, undefined);
+    if (text.trim() === '' && images.length === 0) throw new DomainError('invalid', '消息不能为空');
+    const checked = checkImages(images);
+    if (checked.length > 0) {
+      const driver = this.driverFor(s);
+      if (this.pool.capabilitiesOf(s.instanceId)?.promptImages !== true || driver.acceptsImages?.() !== true) throw new DomainError('invalid', '当前会话的模型不支持图片输入，请换用支持图片的模型或去掉图片', { publicCode: 'images-unsupported' });
+      if (this.images === undefined) throw new DomainError('unavailable', '图片暂不可用');
+    }
+    const queued = await this.enqueue(s, text, undefined, {}, checked);
     if (queued === undefined) throw new DomainError('rate-limited', '消息排队已满，请稍后再发');
     return { queued };
+  }
+
+  /** Spec 052: one image of a session the caller may read (404 otherwise). */
+  async image(p: Principal, sessionId: string, imageId: string): Promise<{ mimeType: string; bytes: Buffer }> {
+    const s = await this.get(p, sessionId);
+    const img = this.images === undefined ? undefined : await this.images.get(s.tenantId, s.id, imageId);
+    if (img === undefined) throw new DomainError('not-found', '图片不存在');
+    return img;
   }
 
   /**
@@ -1338,7 +1362,7 @@ export class SessionService {
   }
 
   /** Serial per-session queue (bounded). Returns the queue depth, or undefined when full. */
-  private async enqueue(s: SessionRecord, text: string, origin: 'approval' | 'executor' | undefined, extra: { executorId?: string; mode?: string } = {}): Promise<number | undefined> {
+  private async enqueue(s: SessionRecord, text: string, origin: 'approval' | 'executor' | undefined, extra: { executorId?: string; mode?: string } = {}, images: readonly CheckedImage[] = []): Promise<number | undefined> {
     const driver = this.driverFor(s);
     // Spec 020 M6: no message reaches the kernel unless its events can be encrypted (503 crypto-unavailable).
     await this.cryptoGate?.(s.tenantId);
@@ -1347,15 +1371,18 @@ export class SessionService {
     q.depth++;
     this.queues.set(s.id, q);
     try {
-      await this.events.append(s.tenantId, s.id, 'user.message', origin === undefined ? { text } : { text, origin, ...(extra.executorId === undefined ? {} : { executorId: extra.executorId }), ...(extra.mode === undefined ? {} : { mode: extra.mode }) });
+      // Spec 052: the images are stored (encrypted) before the event that references them.
+      if (images.length > 0) await this.images!.put(s.tenantId, s.id, images);
+      await this.events.append(s.tenantId, s.id, 'user.message', origin === undefined ? { text, ...(images.length === 0 ? {} : { images: images.map(imageRef) }) } : { text, origin, ...(extra.executorId === undefined ? {} : { executorId: extra.executorId }), ...(extra.mode === undefined ? {} : { mode: extra.mode }) });
     } catch (error) {
       q.depth--; // the slot was never used: do not leak it
       throw error;
     }
-    if (s.title === null && origin === undefined) await this.store.setTitle(s.tenantId, s.id, titleFrom(text)).catch(() => undefined);
+    if (s.title === null && origin === undefined && text.trim() !== '') await this.store.setTitle(s.tenantId, s.id, titleFrom(text)).catch(() => undefined);
     q.tail = q.tail
       .catch(() => undefined)
-      .then(() => this.runTurn(s, driver, text, origin === 'executor' ? 'executor' : 'human'))
+      // Security review L2: base64 only when the turn runs (a queued message holds the decoded bytes only).
+      .then(() => this.runTurn(s, driver, text, origin === 'executor' ? 'executor' : 'human', images.map((i): PromptImage => ({ mimeType: i.mimeType, data: i.bytes.toString('base64') }))))
       .catch(async () => {
         await this.events.append(s.tenantId, s.id, 'turn.failed', { message: '本轮处理失败' }).catch(() => undefined);
       })
@@ -1370,7 +1397,9 @@ export class SessionService {
    * write does not start the turn), the turn is bounded to 30 minutes (cancelled, audited `session.turn-timeout`) and the
    * marker is cleared at the end together with the instance's `last_turn_ended_at`.
    */
-  private async runTurn(s: SessionRecord, driver: KernelDriver, text: string, origin: 'human' | 'executor' = 'human'): Promise<void> {
+  private async runTurn(s: SessionRecord, driver: KernelDriver, text: string, origin: 'human' | 'executor' = 'human', images: readonly PromptImage[] = []): Promise<void> {
+    // Spec 052: the driver gets images only when there are any.
+    const send = () => (images.length === 0 ? driver.prompt(s.kernelSessionId!, text) : driver.prompt(s.kernelSessionId!, text, images));
     const cfg = typeof this.config.personal === 'object' && personalHostClass(this.pool.instanceClassOf(s.instanceId)) ? this.config.personal : undefined;
     if (cfg === undefined) {
       // Spec 024 AC23 / security review M1: the turn (id, source) is kept in memory and, when configured, written as the
@@ -1387,7 +1416,7 @@ export class SessionService {
       }
       this.currentTurns.set(s.id, { id: typeof turnId === 'string' ? turnId : crypto.randomUUID(), origin });
       try {
-        await driver.prompt(s.kernelSessionId!, text);
+        await send();
       } finally {
         this.currentTurns.delete(s.id);
         if (shared !== undefined) await this.endTurn({ turns: shared }, s);
@@ -1412,7 +1441,7 @@ export class SessionService {
     const seen = cfg.turns.seen === undefined ? undefined : setInterval(() => void cfg.turns.seen!(s.tenantId, s.id).catch(() => this.log({ level: 'warn', event: 'session.turn-seen-failed', tenantId: s.tenantId, sessionId: s.id })), cfg.turnSeenIntervalMs ?? 60_000);
     seen?.unref?.();
     try {
-      await driver.prompt(s.kernelSessionId!, text);
+      await send();
     } finally {
       clearTimeout(timer);
       if (seen !== undefined) clearInterval(seen);

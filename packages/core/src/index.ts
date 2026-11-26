@@ -31,6 +31,7 @@ export {
 export * from './personal-instances.ts';
 export { parseVerdict, type SupervisorClient, type Verdict } from './supervisor.ts';
 export { AUDIT_NAME_MAC_DOMAIN, boundedPayload, EventLog, SessionService, type EventStore, type Purpose, type SessionBreakGlass, type SessionConfig, type SessionRecord, type SessionStatus, type SessionStore, type SessionSweepSource, type StoredEvent } from './sessions.ts';
+export { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGES, checkImages, imageRef, sniffImageType, type CheckedImage, type ImageInput, type ImageRef, type SessionImageStore } from './session-images.ts';
 export {
   APPROVAL_STATUSES,
   ApprovalService,
@@ -100,12 +101,12 @@ export { combinePlan, compileFormats, containsL3Marker, idCardCheckDigit, L3_CLO
 export { UNIT_OVERLAP, UNIT_WINDOW, UnitCollector, parseNestedJson, rawJsonView, reviewUnits, windows, type ReviewUnit } from './review-units.ts';
 export { CACHE_GLOBAL, CACHE_PER_SCOPE, CACHE_TTL_MS, ScopedCache, scopeKey } from './review-cache.ts';
 export { AliasCheckFailed, AliasStreamRestorer, EgressAliases, MAX_REQUEST_HANDLES, recheckView, restoreAliasText, restoreAliases, type AliasRewrite } from './egress-alias.ts';
-export { BACKEND_NAME, MAX_BACKENDS, parseDefaultLocal, parseDomainOnlyEgressOverride, parseModelBackends, parseSupervisorConfig, serverModelBackends, type BackendAuth, type BackendEnv, type BackendKind, type ModelBackend, type ModelBackends, type SupervisorConfig } from './model-backends.ts';
+export { BACKEND_NAME, MAX_BACKENDS, parseDefaultLocal, parseDomainOnlyEgressOverride, parseEgressImages, parseModelBackends, parseSupervisorConfig, serverModelBackends, type BackendAuth, type BackendEnv, type BackendKind, type ModelBackend, type ModelBackends, type SupervisorConfig } from './model-backends.ts';
 export { classifyModelDomain, routeInDomain, type BackendDomains, type CatalogDomainRow, type ModelDomain } from './model-domain.ts';
 export { canaryText, scriptedPresetReply, scriptedSupervisorReply, type CanaryHmac } from './review-canaries.ts';
 export { replaceUnits, reviewToolMetadata, supervisedInspect, type GuardResult, type ReviewContext, type ReviewPort } from './review-guard.ts';
 export { BATCH_MAX_CHARS, BATCH_MAX_UNITS, QUEUE_GLOBAL_LIMIT, ReviewFailed, SUPERVISOR_PROMPT_VERSION, SUPERVISOR_SYSTEM_PROMPT, Supervisor, batchesOf, parseReviewOutput, type ReviewFailure, type SupervisorBackend, type SupervisorOptions, type UnitVerdict } from './review-supervisor.ts';
-export { DEFAULT_MODEL, GatewayError, MAIN_THREAD_SCAN_CHARS, ModelGatewayService, ModelKeySource, type EgressDecision, type EgressTiming, type ReviewCounts, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
+export { DEFAULT_MODEL, GatewayError, MAIN_THREAD_SCAN_CHARS, ModelGatewayService, ModelKeySource, mediaParts, withoutImages, type EgressDecision, type MediaParts, type EgressTiming, type ReviewCounts, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 export { AuthService, loginEvent, loginFailedEvent, type AuthServiceDeps, type LoginFailureReason, type LoginMethod, type LoginOutcome, type TenantDirectory } from './auth-service.ts';
 export {

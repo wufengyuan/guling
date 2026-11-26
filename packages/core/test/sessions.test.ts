@@ -2,7 +2,7 @@ import { testSuite } from '@guling/crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { KernelProfile } from '@guling/kernel-port';
 import { startSimModel, type SimModelServer } from '@guling/sim-model';
-import { CredentialService, cryptoUnavailable, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditEvent, type Principal, type TenancyService } from '../src/index.ts';
+import { CredentialService, cryptoUnavailable, EventLog, RuntimePool, SessionService, WorkspaceService, type AuditEvent, type CheckedImage, type Principal, type SessionImageStore, type TenancyService } from '../src/index.ts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MemoryCredentialStore } from './fakes.ts';
@@ -24,7 +24,7 @@ afterEach(async () => {
   for (const p of pools.splice(0)) await p.shutdown();
 });
 
-function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = [], options: { resumable?: boolean; backoffMs?: number[]; gatewayUrl?: string; auditFails?: (type: string) => boolean; cryptoGate?: (tenantId: string) => Promise<void>; logs?: Record<string, unknown>[] } = {}) {
+function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'access-ended' }[] = [], options: { resumable?: boolean; backoffMs?: number[]; gatewayUrl?: string; auditFails?: (type: string) => boolean; cryptoGate?: (tenantId: string) => Promise<void>; logs?: Record<string, unknown>[]; images?: SessionImageStore; imageModel?: boolean } = {}) {
   const launcher = new MemoryLauncher();
   const poolKernels = new MemoryKernels();
   poolKernels.adapter.resumable = options.resumable ?? true;
@@ -48,7 +48,7 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
       return p;
     },
   } as unknown as TenancyService;
-  const profile = KernelProfile.parse({ modelGateway: { baseUrl: options.gatewayUrl ?? sim.url, apiKeyEnv: 'K', models: [{ id: 'sim-orchestrator' }], defaultModel: 'sim-orchestrator' } });
+  const profile = KernelProfile.parse({ modelGateway: { baseUrl: options.gatewayUrl ?? sim.url, apiKeyEnv: 'K', models: [{ id: 'sim-orchestrator', ...(options.imageModel ? { imageInput: true } : {}) }], defaultModel: 'sim-orchestrator' } });
   const svc = new SessionService({
     pool,
     kernels: new MemoryKernels(),
@@ -67,6 +67,7 @@ function setup(sweep: { tenantId: string; id: string; reason: 'expired' | 'acces
     config: { profileFor: async () => profile, kernelVersionFor: async () => '1.0.0', credentialHeader: 'x-guling-session', maxQueuedPrompts: 2 },
     ...(options.cryptoGate ? { cryptoGate: options.cryptoGate } : {}),
     ...(options.logs ? { log: (e: Record<string, unknown>) => void options.logs!.push(e) } : {}),
+    ...(options.images ? { images: options.images } : {}),
   });
   return { svc, launcher, credStore, sessions, events, audits, pool, principals };
 }
@@ -375,5 +376,51 @@ describe('规格 009 安全审查 M3：恢复整体失败', () => {
     sessions.activeOnInstance = real;
     expect(live(credStore, s.id)).toHaveLength(0);
     expect(sessions.rows.get(s.id)!.status).toBe('interrupted');
+  });
+});
+
+// A 1×1 PNG (synthetic).
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+class MemoryImages implements SessionImageStore {
+  readonly rows: { tenantId: string; sessionId: string; image: CheckedImage }[] = [];
+  async put(tenantId: string, sessionId: string, images: readonly CheckedImage[]) {
+    for (const image of images) this.rows.push({ tenantId, sessionId, image });
+  }
+  async get(tenantId: string, sessionId: string, id: string) {
+    const r = this.rows.find((x) => x.tenantId === tenantId && x.sessionId === sessionId && x.image.id === id);
+    return r === undefined ? undefined : { mimeType: r.image.mimeType, bytes: r.image.bytes };
+  }
+}
+
+describe('REQ-SES-007 消息图片（规格 052）', () => {
+  it('stores the images, records only their references and sends them to the kernel as image parts', async () => {
+    const images = new MemoryImages();
+    const { svc, events } = setup([], { images, imageModel: true });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    await svc.prompt(alice, s.id, '[[say:@images]]', [{ mimeType: 'image/png', data: PNG }]);
+    await expect.poll(() => events.rows.find((e) => e.sessionId === s.id && e.type === 'message.delta')?.payload.text).toBe('IMAGES:1:image/png');
+    const user = events.rows.find((e) => e.sessionId === s.id && e.type === 'user.message')!;
+    expect(user.payload).toEqual({ text: '[[say:@images]]', images: [{ id: images.rows[0]!.image.id, mimeType: 'image/png', bytes: Buffer.from(PNG, 'base64').length, sha256: images.rows[0]!.image.sha256 }] });
+    expect(JSON.stringify(events.rows)).not.toContain(PNG.slice(0, 20));
+    expect((await svc.image(alice, s.id, images.rows[0]!.image.id)).bytes.toString('base64')).toBe(PNG);
+    // Another member cannot read it (the session is not theirs).
+    await expect(svc.image(bob, s.id, images.rows[0]!.image.id)).rejects.toMatchObject({ status: 404 });
+    await expect(svc.image(alice, s.id, '99999999-9999-4999-8999-999999999999')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('refuses images the model cannot take, bad images and empty messages — before anything is stored', async () => {
+    const images = new MemoryImages();
+    const { svc, events } = setup([], { images });
+    const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    const before = events.rows.length;
+    await expect(svc.prompt(alice, s.id, '看图', [{ mimeType: 'image/png', data: PNG }])).rejects.toMatchObject({ status: 400, publicCode: 'images-unsupported' });
+    const ok = setup([], { images, imageModel: true });
+    const s2 = await ok.svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+    await expect(ok.svc.prompt(alice, s2.id, '看图', [{ mimeType: 'image/jpeg', data: PNG }])).rejects.toMatchObject({ status: 400, publicCode: 'image-invalid' });
+    await expect(ok.svc.prompt(alice, s2.id, '看图', Array.from({ length: 6 }, () => ({ mimeType: 'image/png', data: PNG })))).rejects.toMatchObject({ publicCode: 'image-invalid' });
+    await expect(ok.svc.prompt(alice, s2.id, '看图', [{ mimeType: 'image/png', data: `${PNG}\n` }])).rejects.toMatchObject({ publicCode: 'image-invalid' });
+    await expect(ok.svc.prompt(alice, s2.id, '  ')).rejects.toMatchObject({ status: 400 });
+    expect(images.rows).toHaveLength(0);
+    expect(events.rows.length).toBe(before);
   });
 });

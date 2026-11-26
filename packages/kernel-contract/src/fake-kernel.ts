@@ -21,6 +21,7 @@ import {
   type CompositionPolicy,
   type PermissionHandler,
   type ProfilePreparation,
+  type PromptImage,
   type OpenSessionRequest,
   type StdioChannel,
   type StopReason,
@@ -203,15 +204,22 @@ class FakeDriver implements KernelDriver {
     if (!this.profile.modelGateway.models.some((m) => m.id === model)) throw new KernelError('invalid-profile', `unknown model ${model}`);
   }
 
-  async prompt(sessionId: string, text: string): Promise<{ stopReason: StopReason }> {
+  /** Spec 052 (like DSH): image prompts are declared when the default model declares image input. */
+  acceptsImages(): boolean {
+    return this.profile.modelGateway.models.some((m) => m.id === this.profile.modelGateway.defaultModel && m.imageInput === true);
+  }
+
+  async prompt(sessionId: string, text: string, images: readonly PromptImage[] = []): Promise<{ stopReason: StopReason }> {
     const s = this.session(sessionId);
+    if (images.length > 0 && !this.acceptsImages()) throw new KernelError('rpc-failed', 'inline image prompts were not advertised by this instance');
     const abort = new AbortController();
     s.abort = abort;
     if (s.history.length === 0) {
       const instructions = instructionChain(s.cwd, this.profile.instructionRootMarker);
       if (instructions.length > 0) s.history.push({ role: 'system', content: instructions.join('\n\n') });
     }
-    s.history.push({ role: 'user', content: text });
+    // Spec 052: images become OpenAI-style `image_url` parts with data URIs (what DSH's provider sends too).
+    s.history.push({ role: 'user', content: images.length === 0 ? text : [...(text === '' ? [] : [{ type: 'text', text }]), ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mimeType};base64,${i.data}` } }))] });
     const tools = s.mounts.flatMap((m) =>
       m.tools.map((t) => ({ type: 'function', function: { name: toolName(m.mount.name, t.name), description: t.description, parameters: t.inputSchema } })),
     );
@@ -478,6 +486,7 @@ export class FakeKernelAdapter implements KernelAdapter {
       externalProfileDir: this.personal ? 'per-entry' : 'none',
       permissionForwarding: this.personal,
       authoringComposition: authoring,
+      promptImages: true,
     };
   }
 

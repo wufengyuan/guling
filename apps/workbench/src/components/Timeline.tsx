@@ -7,6 +7,7 @@ import { IconCopy, IconShare, IconThumbDown, IconThumbUp } from './icons.tsx';
 import { SafeMarkdown } from './SafeMarkdown.tsx';
 import type { ExecutorView, Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 import { HandleText } from './HandleText.tsx';
+import { PromptImages } from './ComposerImages.tsx';
 
 /** Spec 042 AC12: the mark on content reported by a personal instance (plugin code can forge or hide it). */
 export function ReportedTag() {
@@ -262,7 +263,8 @@ export function TurnView(props: { turn: Turn; selectedTool: string | undefined; 
       <div className={`gl-prompt${turn.fromApproval ? ' from-approval' : ''}${turn.fromExecutor ? ' from-executor' : ''}`}>
         {turn.fromApproval ? <Tag color="volcano">{zh.approvalResult}</Tag> : null}
         {turn.fromExecutor ? <Tag color="geekblue" data-testid="executor-result-tag">{zh.executor.result(turn.fromExecutor.number)}</Tag> : null}
-        {turn.fromExecutor?.mode === 'C' ? <ExecutorResult text={turn.prompt} /> : <Prompt text={turn.prompt} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />}
+        {turn.images !== undefined && props.sessionId !== undefined ? <PromptImages sessionId={props.sessionId} images={turn.images} /> : null}
+        {turn.fromExecutor?.mode === 'C' ? <ExecutorResult text={turn.prompt} /> : turn.prompt === '' && turn.images !== undefined ? null : <Prompt text={turn.prompt} {...(props.onOpenSkill === undefined ? {} : { onOpenSkill: props.onOpenSkill })} />}
       </div>
       <div className="gl-turn-body">
       {turn.thought ? (

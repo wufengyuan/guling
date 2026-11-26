@@ -111,6 +111,18 @@ components:
           origin: { type: string, enum: [approval, executor], description: 由待办处理结果（规格 004）或古灵执行者的结果（规格 024）投递；缺省为用户直接发送 }
           executorId: { type: string, format: uuid, description: 只在 origin 为 executor 时出现 }
           mode: { type: string, enum: [A, B, B2, C], description: 只在执行者结果封装通过时出现：A 自由文本、B 包在 ⟦L3⟧ 标记中的替换后文本（工作台去掉标记显示）、B2 替换后文本、C 结构化结果 rows（工作台按表格显示） }
+          images:
+            type: array
+            maxItems: 5
+            description: 规格 052：随消息发送的图片（只有元数据；字节经 GET /api/sessions/{sessionId}/images/{id} 读取）。只在成员直接发送时出现
+            items:
+              type: object
+              required: [id, mimeType, bytes, sha256]
+              properties:
+                id: { type: string, format: uuid }
+                mimeType: { type: string, enum: [image/png, image/jpeg, image/webp, image/gif] }
+                bytes: { type: integer, minimum: 1, maximum: 5242880 }
+                sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
     executorStarted:
       name: executor.started
       summary: "古灵执行者已启动（规格 024 AC12）；由 server 写入父会话。与实例报告的 DSH 进程内子 agent 无关"

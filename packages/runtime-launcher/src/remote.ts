@@ -27,6 +27,8 @@ export async function listRemote(host: RemoteHost): Promise<string[]> {
   return ((await res.json()) as { instanceId: string }[]).map((i) => i.instanceId);
 }
 
+/** Spec 052: largest stdin frame sent to a runtime host (its WebSocket accepts ≤ 1 MiB). */
+export const STDIN_FRAME_BYTES = 256 * 1024;
 const authOf = (host: RemoteHost) => ({ authorization: `Bearer ${host.secret}` });
 
 async function attach(host: RemoteHost, instanceId: string, res: Response): Promise<StdioChannel> {
@@ -76,7 +78,10 @@ export async function attachRemote(host: RemoteHost, instanceId: string, res: Re
   });
   const writable = new WritableStream<Uint8Array>({
     write(chunk) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      // Spec 052: the host accepts frames of ≤ 1 MiB; stdin is a byte stream, so a large message (a prompt with images)
+      // goes out in slices.
+      for (let at = 0; at < chunk.length; at += STDIN_FRAME_BYTES) ws.send(chunk.subarray(at, at + STDIN_FRAME_BYTES));
     },
   });
   return {

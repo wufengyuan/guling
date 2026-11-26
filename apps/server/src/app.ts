@@ -58,6 +58,8 @@ function sameOrigin(origin: string, host: string | undefined): boolean {
 
 /** `putPluginDraft` request body limit: 1.5 MiB (internal.yaml; the database bounds the stored bundle the same way). */
 export const PLUGIN_DRAFT_BODY_LIMIT = 1_572_864;
+/** Spec 052: a message with 5 images of 5 MiB (base64: 4/3) plus text and JSON (36 MiB; edge has the same limit). */
+export const MESSAGE_BODY_LIMIT = 36 * 1024 * 1024;
 
 export async function buildApp(deps: ServerDeps, options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({
@@ -134,6 +136,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
       exportForensicPackage: { errorHandler: forensicErrorHandler },
       // Spec 038 (independent review I3): a source bundle (≤ 1 MiB of text) plus JSON escaping and the envelope.
       putPluginDraft: { bodyLimit: PLUGIN_DRAFT_BODY_LIMIT },
+      // Spec 052: up to 5 images of ≤ 5 MiB as base64 plus the text and the envelope.
+      sendMessage: { bodyLimit: MESSAGE_BODY_LIMIT },
     },
   );
   // Spec 043: the authoring routes (their own document, same authentication and error conventions).

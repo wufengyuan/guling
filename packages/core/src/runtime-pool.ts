@@ -482,6 +482,11 @@ export class RuntimePool {
     return l === undefined || l.recovering !== undefined ? undefined : l.driver;
   }
 
+  /** Spec 052: the capabilities of a live instance's adapter (callers branch on these, never on the version). */
+  capabilitiesOf(instanceId: string): KernelAdapter['capabilities'] | undefined {
+    return this.live.get(instanceId)?.adapter.capabilities;
+  }
+
   /** Whether the instance itself is being restarted in place. */
   isRecovering(instanceId: string): boolean {
     return this.live.get(instanceId)?.recovering !== undefined;

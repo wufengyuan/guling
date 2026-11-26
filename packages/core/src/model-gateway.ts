@@ -223,16 +223,84 @@ function originForm(m: { content?: unknown; tool_calls?: unknown }): { form: str
   return { form: sortedJson({ content, tool_calls: tools }), rawArgs };
 }
 
-/** Message content parts other than text (image_url, input_audio, file…), which the rules cannot inspect. */
-function unscannableParts(body: unknown): number {
-  const messages = (body as { messages?: unknown }).messages;
-  if (!Array.isArray(messages)) return 0;
-  let n = 0;
+/** Spec 052: an inline image part the gateway may forward: `image_url` with a base64 data URI of an accepted type. */
+const DATA_IMAGE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]*={0,2}$/;
+/** Spec 052: what a request's message content holds besides text (counts and decoded sizes only, never content). */
+export interface MediaParts {
+  /** Decoded byte sizes of the inline images, in order. */
+  images: number[];
+  /** Other non-text parts (remote image URLs, audio, files…), which nothing can inspect. */
+  other: number;
+}
+/** The data URI of a canonical inline image part — exactly `{type, image_url: {url, detail?}}`; anything else is not one. */
+function isDataImage(part: unknown): string | undefined {
+  const p = part as { type?: unknown; image_url?: unknown } | null;
+  if (p === null || typeof p !== 'object' || p.type !== 'image_url' || p.image_url === null || typeof p.image_url !== 'object') return undefined;
+  // Security review L1: no extra fields ride along unscanned with an image part.
+  if (Object.keys(p).some((k) => k !== 'type' && k !== 'image_url')) return undefined;
+  const iu = p.image_url as { url?: unknown; detail?: unknown };
+  if (Object.keys(iu).some((k) => k !== 'url' && k !== 'detail')) return undefined;
+  if (iu.detail !== undefined && iu.detail !== 'low' && iu.detail !== 'high' && iu.detail !== 'auto') return undefined;
+  return typeof iu.url === 'string' && DATA_IMAGE.test(iu.url) ? iu.url : undefined;
+}
+export function mediaParts(body: unknown): MediaParts {
+  const out: MediaParts = { images: [], other: 0 };
+  const messages = (body as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return out;
   for (const m of messages) {
     const content = (m as { content?: unknown } | null)?.content;
-    if (Array.isArray(content)) for (const part of content) if ((part as { type?: unknown } | null)?.type !== 'text') n++;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if ((part as { type?: unknown } | null)?.type === 'text') continue;
+      const url = isDataImage(part);
+      if (url === undefined) out.other++;
+      else {
+        const b64 = url.slice(url.indexOf(',') + 1);
+        out.images.push(Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0));
+      }
+    }
   }
-  return n;
+  return out;
+}
+const imagesUnsupported = () => new GatewayError(400, 'images_unsupported', '该模型不支持图片输入');
+/** Spec 052: the audit form of a request's images — count and decoded sizes (≤ 32 listed), never content or digests. */
+const imageSummary = (m: MediaParts) => ({ count: m.images.length, bytes: m.images.slice(0, 32) });
+
+/**
+ * Spec 052: the request without its inline image parts (rules, review units and aliases only ever see this), and a way to
+ * put the parts back, at their original positions, into a body of the same shape. Fails closed on a shape change.
+ */
+export function withoutImages(body: unknown): { body: unknown; restore(rewritten: unknown): unknown } {
+  const b = body as { messages?: unknown } | null;
+  if (b === null || typeof b !== 'object' || !Array.isArray(b.messages)) return { body, restore: (r) => r };
+  const removed = new Map<number, { at: number; part: unknown }[]>();
+  const messages = b.messages.map((m: unknown, i: number) => {
+    const content = (m as { content?: unknown } | null)?.content;
+    if (!Array.isArray(content) || !content.some((p) => isDataImage(p) !== undefined)) return m;
+    const kept: unknown[] = [];
+    const parts: { at: number; part: unknown }[] = [];
+    content.forEach((p, at) => (isDataImage(p) === undefined ? kept.push(p) : parts.push({ at, part: p })));
+    removed.set(i, parts);
+    return { ...(m as Record<string, unknown>), content: kept };
+  });
+  if (removed.size === 0) return { body, restore: (r) => r };
+  return {
+    body: { ...(b as Record<string, unknown>), messages },
+    restore(rewritten: unknown) {
+      const rw = rewritten as { messages?: unknown } | null;
+      if (rw === null || typeof rw !== 'object' || !Array.isArray(rw.messages) || rw.messages.length !== messages.length) throw new Error('image restore: shape changed');
+      const out = rw.messages.map((m: unknown, i: number) => {
+        const parts = removed.get(i);
+        if (parts === undefined) return m;
+        const content = (m as { content?: unknown } | null)?.content;
+        if (!Array.isArray(content) || content.length !== (messages[i] as { content: unknown[] }).content.length) throw new Error('image restore: shape changed');
+        const merged = [...content];
+        for (const { at, part } of parts) merged.splice(at, 0, part);
+        return { ...(m as Record<string, unknown>), content: merged };
+      });
+      return { ...(rw as Record<string, unknown>), messages: out };
+    },
+  };
 }
 const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((resolve, reject) => {
@@ -269,7 +337,12 @@ export class ModelGatewayService {
      * Configured backends (MODEL_BACKENDS_FILE, spec 022 AC1) and whether each one is outside the domain — a deployment
      * fact, not the tenant's word. `auth` absent (older call sites): a catalog key_ref is used when present.
      */
-    backends: Map<string, { egress: boolean; auth?: BackendAuth; kind?: BackendKind }>;
+    backends: Map<string, { egress: boolean; auth?: BackendAuth; kind?: BackendKind; imageInput?: boolean }>;
+    /**
+     * Spec 052: inline images may go to egress backends (`GULING_EGRESS_IMAGES`, `parseEgressImages`). Rules and the
+     * supervisor cannot read images, so this is a deployment decision, not a check. Absent / false: refused.
+     */
+    egressImages?: boolean;
     /** Spec 022 AC2: `auth: platform` keys read from OpenBao at start-up (memory only). */
     platformKeys?: ReadonlyMap<string, string>;
     /** Spec 022 AC3 / AC4: the local supervisor. Absent: every egress review fails (refused). */
@@ -524,6 +597,7 @@ export class ModelGatewayService {
 
   async recordModelRequest(auth: GatewayAuth, route: ResolvedRoute, body: unknown, rawSha256: string, purpose?: string | null, known?: EgressHit[]): Promise<void> {
     if (auth.instanceClass !== 'personal' && auth.instanceClass !== 'authoring') return;
+    const media = mediaParts(body);
     let findings: { rule: string; count: number }[] = [];
     try {
       // Spec 022 AC9: the rule findings of the egress check when it ran; otherwise the cached / worker path.
@@ -534,7 +608,7 @@ export class ModelGatewayService {
     try {
       await this.deps.audit.record({ type: 'model.requested', tenantId: auth.tenantId, actor: auth.memberId ?? 'system', target: auth.instanceId, after: {
         instanceId: auth.instanceId, memberId: auth.memberId ?? null, spaceId: auth.spaceId ?? null, purpose: purpose ?? null, instanceClass: auth.instanceClass, kernelVersion: auth.kernelVersion ?? null,
-        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, ...(route.rerouted ? { rerouted: true } : {}), ...(route.override === undefined ? {} : { override: route.override }), origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
+        compositionHash: auth.compositionHash ?? null, domainOnly: auth.domainOnly === true, model: route.model, route: route.egress ? 'egress' : 'domain', backend: route.backend, requestSha256: rawSha256, findings, ...(media.images.length > 0 ? { images: imageSummary(media) } : {}), ...(route.rerouted ? { rerouted: true } : {}), ...(route.override === undefined ? {} : { override: route.override }), origin: auth.instanceClass === 'authoring' ? 'authoring-instance' : 'personal-instance',
       } });
     } catch {
       this.log({ level: 'alert', event: 'model.request-audit-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
@@ -544,7 +618,8 @@ export class ModelGatewayService {
 
   /** Rule findings with the (tenant, instance) rule cache; more than 64 Ki uncached characters go to the worker pool. */
   private async ruleScan(auth: GatewayAuth, body: unknown): Promise<EgressHit[]> {
-    const plan = planScan(body);
+    // Spec 052: image data is never scanned as text (base64 is not text, and the rules would only find noise in it).
+    const plan = planScan(withoutImages(body).body);
     const scope = scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId });
     const keys = plan.texts.map((t) => this.ruleCache.key(t));
     const results: (TextHits | undefined)[] = keys.map((k) => this.ruleCache.getByKey(scope, k));
@@ -598,8 +673,17 @@ export class ModelGatewayService {
    * first; an audit failure, and any other exception (cache, units, aliases, stack overflow), refuses (fail closed).
    */
   async checkEgress(auth: GatewayAuth, route: ResolvedRoute, body: unknown): Promise<EgressDecision> {
-    if (!route.egress) return { forward: body, aliases: new Map() };
-    const base = { instanceId: auth.instanceId, model: route.model, backend: route.backend };
+    const media = mediaParts(body);
+    // Spec 052: images only reach a backend the deployment declares as accepting them (e.g. never a text-only local default
+    // a request was rerouted to). On egress routes the audited refusal below comes first.
+    const imageInput = this.deps.backends.get(route.backend)?.imageInput === true;
+    if (!route.egress) {
+      if (media.images.length > 0 && !imageInput) throw imagesUnsupported();
+      // Spec 052: in-domain images are always allowed; shared instances' image requests are audited (count and sizes only).
+      if (media.images.length > 0 && auth.instanceClass !== 'personal' && auth.instanceClass !== 'authoring') await this.auditImages(auth, route, media);
+      return { forward: body, aliases: new Map() };
+    }
+    const base = { instanceId: auth.instanceId, model: route.model, backend: route.backend, ...(media.images.length > 0 ? { images: imageSummary(media) } : {}) };
     const deny = async (rules: EgressHit[], code: string, message: string, review?: ReviewCounts) => {
       await this.deps.audit.record({ type: 'egress.denied', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { ...base, rules, ...(review ? { review } : {}) } });
       this.log({ level: 'warn', event: 'egress.denied', tenantId: auth.tenantId, instanceId: auth.instanceId, model: route.model, rules: rules.map((h) => h.rule) });
@@ -607,16 +691,20 @@ export class ModelGatewayService {
     };
     try {
       const t0 = this.now();
-      // Content the rules cannot read (images, audio, files: base64) never leaves (security review M1).
-      const unscannable = unscannableParts(body);
-      if (unscannable > 0) throw await deny([{ rule: 'non-text-content', count: unscannable }], 'egress_denied', '请求包含真实标识，已拒绝出域');
-      const findings = await this.ruleScan(auth, body);
+      // Content the rules cannot read (audio, files, remote URLs; images unless the deployment allows them, spec 052) never
+      // leaves (security review M1).
+      const unscannable = media.other + (this.deps.egressImages === true ? 0 : media.images.length);
+      if (unscannable > 0) throw await deny([{ rule: 'non-text-content', count: unscannable }], 'egress_denied', '请求包含不能检查的内容（图片等），已拒绝出域');
+      if (media.images.length > 0 && !imageInput) throw imagesUnsupported();
+      // Spec 052: rules, review units and aliases see the request without its images; the images go back unchanged.
+      const textual = withoutImages(body);
+      const findings = await this.ruleScan(auth, textual.body);
       const ruleMs = this.now() - t0;
       if (findings.length > 0) throw await deny(findings, 'egress_denied', '请求包含真实标识，已拒绝出域');
 
       // Supervisor review of what neither the provider produced nor the cache knows.
       const t1 = this.now();
-      const { units, providerOrigin } = this.egressUnits(auth, route, body);
+      const { units, providerOrigin } = this.egressUnits(auth, route, textual.body);
       const scope = scopeKey({ tenantId: auth.tenantId, instanceId: auth.instanceId });
       const review: ReviewCounts = { units: units.length, cached: 0, providerOrigin, flagged: 0, version: SUPERVISOR_PROMPT_VERSION, ...(this.deps.supervisorInfo === undefined ? {} : { supervisor: this.deps.supervisorInfo }) };
       const todo: string[] = [];
@@ -653,7 +741,7 @@ export class ModelGatewayService {
       // Handle aliases and the outbound re-check (R19 (b)).
       let rewritten: ReturnType<EgressAliases['rewrite']>;
       try {
-        rewritten = this.aliases.rewrite(auth.tenantId, auth.instanceId, body);
+        rewritten = this.aliases.rewrite(auth.tenantId, auth.instanceId, textual.body);
       } catch (error) {
         if (!(error instanceof AliasCheckFailed)) throw error;
         throw await deny([{ rule: 'alias-check', count: 1 }], 'egress_check_failed', '出域检查失败，已拒绝', review);
@@ -661,11 +749,21 @@ export class ModelGatewayService {
       const t2 = this.now();
       await this.deps.audit.record({ type: 'egress.allowed', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { ...base, review } });
       this.deps.onTiming?.({ ruleMs, reviewMs, auditMs: this.now() - t2, units: review.units, cached: review.cached, providerOrigin });
-      return { forward: rewritten.body, aliases: rewritten.map, findings };
+      return { forward: textual.restore(rewritten.body), aliases: rewritten.map, findings };
     } catch (error) {
       if (error instanceof GatewayError) throw error;
       this.log({ level: 'alert', event: 'egress.check-failed', tenantId: auth.tenantId, instanceId: auth.instanceId, error: error instanceof Error ? error.name : 'unknown' });
       throw new GatewayError(403, 'egress_check_failed', '出域检查失败，已拒绝');
+    }
+  }
+
+  /** Spec 052: an in-domain image request of a shared instance — count and decoded sizes, never content (failure refuses). */
+  private async auditImages(auth: GatewayAuth, route: ResolvedRoute, media: MediaParts): Promise<void> {
+    try {
+      await this.deps.audit.record({ type: 'model.images', tenantId: auth.tenantId, actor: 'system', target: auth.instanceId, after: { instanceId: auth.instanceId, model: route.model, backend: route.backend, route: 'domain', images: imageSummary(media) } });
+    } catch {
+      this.log({ level: 'alert', event: 'model.images-audit-failed', tenantId: auth.tenantId, instanceId: auth.instanceId });
+      throw new GatewayError(503, 'audit_unavailable', '审计暂不可用，已拒绝');
     }
   }
 

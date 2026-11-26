@@ -1,7 +1,7 @@
 import { Sender } from '@ant-design/x';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Dropdown, Empty, Switch, Tooltip, message } from 'antd';
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ApiError, api, type Session } from '../api/client.ts';
 import { market, type SessionSkill } from '../api/market.ts';
 import type { SessionEvent } from '../events/types.ts';
@@ -10,12 +10,13 @@ import { reduceEvents } from '../timeline/model.ts';
 import { useRevealView } from '../reveal/context.tsx';
 import { HiddenEvents, MarkView, TurnView, type TurnExtras } from './Timeline.tsx';
 import { IconPlus, IconShield } from './icons.tsx';
+import { IMAGE_TYPES, ImageChips, imageFilesOf, usePendingImages } from './ComposerImages.tsx';
 
 /**
  * Spec 042 2026-11-23 (DSH composer): "+" (insert a skill; attachments later), the permission mode, the model of the
  * session's route, and the round send button (Sender's own).
  */
-function ComposerFoot(p: { personal: boolean; onSkill(): void; model?: { name: string; egress: boolean }; permissionMode?: string }) {
+function ComposerFoot(p: { personal: boolean; onSkill(): void; onImage(): void; model?: { name: string; egress: boolean }; permissionMode?: string }) {
   return (
     <div className="gl-composer-foot" data-testid="composer-foot">
       <Dropdown
@@ -23,7 +24,8 @@ function ComposerFoot(p: { personal: boolean; onSkill(): void; model?: { name: s
         menu={{
           items: [
             { key: 'skill', label: '插入 skill', disabled: !p.personal, onClick: p.onSkill },
-            { key: 'file', label: '添加附件（即将提供）', disabled: true },
+            // Spec 052: images (paste and drop work too).
+            { key: 'image', label: '添加图片', onClick: p.onImage },
           ],
         }}
       >
@@ -51,6 +53,11 @@ function ComposerFoot(p: { personal: boolean; onSkill(): void; model?: { name: s
 
 const MENU_MAX = 50;
 
+/** Spec 052: let files be dropped on the composer. */
+const onDragOver = (e: DragEvent) => {
+  if ([...e.dataTransfer.types].includes('Files')) e.preventDefault();
+};
+
 /** Spec 042 AC10: the `/` menu's filter — name prefix first, then description match. */
 export function filterSkills(skills: readonly SessionSkill[], query: string): SessionSkill[] {
   const q = query.toLowerCase();
@@ -72,6 +79,25 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
   const [showAllLocal, setShowAll] = useState(false);
   const showAll = props.trace ?? showAllLocal;
   const [active, setActive] = useState(0);
+  // Spec 052: images waiting to be sent with the next message.
+  const pending = usePendingImages();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const addImages = (files: readonly File[]) => {
+    const problems = pending.add(files);
+    if (problems.length > 0) void message.warning(problems.join('；'));
+  };
+  const onPasteCapture = (e: ClipboardEvent) => {
+    const files = imageFilesOf(e.clipboardData);
+    if (files.length === 0) return;
+    e.preventDefault();
+    addImages(files);
+  };
+  const onDrop = (e: DragEvent) => {
+    const files = imageFilesOf(e.dataTransfer);
+    if (files.length === 0) return;
+    e.preventDefault();
+    addImages(files);
+  };
   const readonly = timeline.ended || props.session.status === 'closed' || props.session.status === 'interrupted';
   const running = timeline.turns.some((t) => !t.done);
   const personal = props.session.instanceClass === 'personal';
@@ -90,15 +116,16 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
   );
 
   const send = async (raw: string) => {
-    if (raw.trim() === '') return;
+    if (raw.trim() === '' && pending.images.length === 0) return;
     setError(undefined);
     // Spec 023 AC11: values shown on this page go back to their handles before sending (convenience, not a control).
     const swapped = reveal?.store.replaceInText(raw) ?? { text: raw, replaced: false };
     const value = swapped.text;
     try {
-      await api.send(props.session.id, value);
+      await api.send(props.session.id, value, await pending.payload());
       if (swapped.replaced) void message.info(zh.reveal.replaced);
       setText('');
+      pending.clear();
     } catch (e) {
       setError(e instanceof ApiError ? (e.status === 429 ? zh.queueFull : e.message) : String(e));
     }
@@ -116,6 +143,13 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
     setActive(0);
   };
   const onKeyDownCapture = (e: KeyboardEvent) => {
+    // Spec 052: a message of images only (the send button needs text; Enter sends it).
+    if ((menu === undefined || menu.length === 0) && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && text.trim() === '' && pending.images.length > 0 && !running) {
+      e.preventDefault();
+      e.stopPropagation();
+      void send('');
+      return;
+    }
     if (menu === undefined || menu.length === 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -179,7 +213,19 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
       {readonly ? (
         <Alert type="info" title={zh.readonly} style={{ margin: 8 }} data-testid="readonly" />
       ) : (
-        <div className="gl-composer" onKeyDownCapture={onKeyDownCapture}>
+        <div className="gl-composer" onKeyDownCapture={onKeyDownCapture} onPasteCapture={onPasteCapture} onDragOver={onDragOver} onDrop={onDrop}>
+          <input
+            ref={fileInput}
+            type="file"
+            accept={IMAGE_TYPES.join(',')}
+            multiple
+            hidden
+            data-testid="composer-image-input"
+            onChange={(e) => {
+              addImages([...(e.target.files ?? [])]);
+              e.target.value = '';
+            }}
+          />
           {menu !== undefined ? (
             <div className="gl-skill-menu" role="listbox" aria-label="skill" data-testid="skill-menu">
               <div className="gl-skill-menu-head">
@@ -213,10 +259,11 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
             loading={running}
             onCancel={() => void cancel()}
             placeholder={zh.placeholder}
+            header={pending.images.length > 0 ? <ImageChips images={pending.images} onRemove={pending.remove} /> : undefined}
             autoSize={{ minRows: 2, maxRows: 8 }}
             // Spec 042 2026-11-23 (DSH composer): "+" (insert a skill; attachments later), the permission mode, the model
             // of the session's route, and the round send button (Sender's own).
-            footer={<ComposerFoot personal={personal} onSkill={() => setText('/')} {...(props.model === undefined ? {} : { model: props.model })} {...(props.permissionMode === undefined ? {} : { permissionMode: props.permissionMode })} />}
+            footer={<ComposerFoot personal={personal} onSkill={() => setText('/')} onImage={() => fileInput.current?.click()} {...(props.model === undefined ? {} : { model: props.model })} {...(props.permissionMode === undefined ? {} : { permissionMode: props.permissionMode })} />}
           />
           {timeline.turns.length > 0 ? (
             <div className="gl-status-line" data-testid="status-line">

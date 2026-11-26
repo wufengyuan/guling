@@ -3,6 +3,8 @@ import { z } from 'zod';
 export const ModelSpec = z.object({
   id: z.string().min(1),
   contextWindow: z.number().int().positive().optional(),
+  /** Spec 052: the model accepts image input (a deployment fact of its backend). Absent = text only. */
+  imageInput: z.boolean().optional(),
 });
 
 /** Kernel-independent description of how a space instance should be configured. */

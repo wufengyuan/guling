@@ -11,6 +11,8 @@ export interface ModelBackend {
   auth: BackendAuth;
   /** Only this CA is trusted for the backend's certificate (in-domain https backends; required for the supervisor in production). */
   caFile?: string;
+  /** Spec 052: the backend's models accept image input (OpenAI `image_url` parts). Absent = text only. */
+  imageInput?: boolean;
 }
 export type ModelBackends = Map<string, ModelBackend>;
 
@@ -18,7 +20,7 @@ export const BACKEND_NAME = /^[a-z][a-z0-9-]{1,31}$/;
 export const MAX_BACKENDS = 16;
 const KINDS = new Set<string>(['openai-compatible', 'ollama', 'sim']);
 const AUTHS = new Set<string>(['none', 'tenant', 'platform']);
-const KEYS = new Set(['kind', 'url', 'egress', 'auth', 'caFile']);
+const KEYS = new Set(['kind', 'url', 'egress', 'auth', 'caFile', 'imageInput']);
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -42,7 +44,8 @@ export function parseModelBackends(raw: unknown, env: BackendEnv): ModelBackends
     if (!BACKEND_NAME.test(name)) throw new Error(`model backend ${JSON.stringify(name.slice(0, 40))}: name must match ${BACKEND_NAME.source}`);
     if (!isObject(b)) throw new Error(`model backend ${name}: must be an object`);
     for (const k of Object.keys(b)) if (!KEYS.has(k)) throw new Error(`model backend ${name}: unknown field ${k.slice(0, 40)}`);
-    const { kind, url, egress, auth, caFile } = b;
+    const { kind, url, egress, auth, caFile, imageInput } = b;
+    if (imageInput !== undefined && typeof imageInput !== 'boolean') throw new Error(`model backend ${name}: imageInput must be true or false`);
     if (typeof kind !== 'string' || !KINDS.has(kind)) throw new Error(`model backend ${name}: kind must be openai-compatible, ollama or sim`);
     if (typeof egress !== 'boolean') throw new Error(`model backend ${name}: egress (true / false) is required`);
     if (typeof auth !== 'string' || !AUTHS.has(auth)) throw new Error(`model backend ${name}: auth must be none, tenant or platform`);
@@ -59,7 +62,7 @@ export function parseModelBackends(raw: unknown, env: BackendEnv): ModelBackends
     // Security review M1: plain http on an egress or keyed backend only on the local compose stack, in every NODE_ENV.
     if (!dev && (egress || auth !== 'none') && u.protocol !== 'https:') throw new Error(`model backend ${name}: https is required for an egress backend or one with a key (plain http only with GULING_DEPLOYMENT=compose-dev)`);
     if (caFile !== undefined && (typeof caFile !== 'string' || !caFile.startsWith('/'))) throw new Error(`model backend ${name}: caFile must be an absolute path`);
-    out.set(name, { kind: kind as BackendKind, url: url as string, egress, auth: auth as BackendAuth, ...(caFile === undefined ? {} : { caFile }) });
+    out.set(name, { kind: kind as BackendKind, url: url as string, egress, auth: auth as BackendAuth, ...(caFile === undefined ? {} : { caFile }), ...(imageInput === true ? { imageInput: true } : {}) });
   }
   return out;
 }
@@ -74,6 +77,23 @@ export function parseDomainOnlyEgressOverride(env: Record<string, string | undef
   if (v === undefined || v === '' || v === '0') return false;
   if (v !== '1') throw new Error('GULING_DEV_DOMAIN_ONLY_EGRESS must be 1, 0 or unset');
   if (env.GULING_DEPLOYMENT !== 'compose-dev' || env.GULING_DEV_BUILD !== '1') throw new Error('GULING_DEV_DOMAIN_ONLY_EGRESS=1 is refused outside GULING_DEPLOYMENT=compose-dev with GULING_DEV_BUILD=1');
+  return true;
+}
+
+/**
+ * Spec 052: GULING_EGRESS_IMAGES — whether inline images may go to egress backends. Rules and the supervisor cannot read
+ * images (nor text hidden in them), so until a reviewed mechanism exists (security review M1) `allow` exists only on the
+ * compose stack (GULING_DEPLOYMENT=compose-dev, synthetic data only): there unset or `allow` allows and `deny` denies;
+ * everywhere else unset or `deny` denies and `allow` refuses to start. Any other value refuses to start. Images to
+ * in-domain backends are not affected.
+ */
+export function parseEgressImages(env: Record<string, string | undefined>): boolean {
+  const v = env.GULING_EGRESS_IMAGES;
+  const dev = env.GULING_DEPLOYMENT === 'compose-dev';
+  if (v === undefined || v === '') return dev;
+  if (v === 'deny') return false;
+  if (v !== 'allow') throw new Error('GULING_EGRESS_IMAGES must be allow, deny or unset');
+  if (!dev) throw new Error('GULING_EGRESS_IMAGES=allow is refused outside GULING_DEPLOYMENT=compose-dev (images cannot be inspected; synthetic data only)');
   return true;
 }
 
@@ -115,7 +135,7 @@ export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env
  * The server's view (spec 022 AC1): names and egress from MODEL_BACKENDS_FILE, validated like the gateway. Unset: undefined
  * (the spec 013 kind rule). Anything malformed throws (refuse to start).
  */
-export function serverModelBackends(env: Record<string, string | undefined>, read: (path: string) => string): Map<string, { egress: boolean }> | undefined {
+export function serverModelBackends(env: Record<string, string | undefined>, read: (path: string) => string): Map<string, { egress: boolean; imageInput?: boolean }> | undefined {
   const file = env.MODEL_BACKENDS_FILE;
   // Security review L6: required in production (the compose stack sets it too); development and tests may omit it.
   if (file === undefined || file === '') {
@@ -124,5 +144,5 @@ export function serverModelBackends(env: Record<string, string | undefined>, rea
   }
   if (!file.startsWith('/')) throw new Error('MODEL_BACKENDS_FILE must be an absolute path');
   const all = parseModelBackends(JSON.parse(read(file)) as unknown, { production: env.NODE_ENV === 'production', allowSim: env.GULING_ALLOW_SIM_MODEL === '1', ...(env.GULING_DEPLOYMENT === undefined ? {} : { deployment: env.GULING_DEPLOYMENT }) });
-  return new Map([...all].map(([name, b]) => [name, { egress: b.egress }]));
+  return new Map([...all].map(([name, b]) => [name, { egress: b.egress, ...(b.imageInput === true ? { imageInput: true } : {}) }]));
 }

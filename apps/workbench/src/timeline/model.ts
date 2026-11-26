@@ -73,6 +73,8 @@ export interface Turn {
   seq: number;
   /** The message that opened the turn; `fromApproval` when it is a delivered to-do result. */
   prompt: string;
+  /** Spec 052: images sent with the message (ids; bytes via `api.imageUrl`). */
+  images?: { id: string; mimeType: string; bytes: number }[];
   fromApproval: boolean;
   /** Spec 024 AC13: the turn was opened by an executor's result ("执行者 #n 的结果"). */
   fromExecutor?: { executorId: string; number?: number; mode?: 'A' | 'B' | 'B2' | 'C' };
@@ -164,6 +166,7 @@ export function reduceEvents(events: readonly SessionEvent[]): Timeline {
         break;
       case 'user.message': {
         const turn = newTurn(e.seq, e.mode === 'B' ? stripL3Markers(e.text) : e.text, e.origin === 'approval', e.at);
+        if (e.images !== undefined && e.images.length > 0) turn.images = e.images.map((i) => ({ id: i.id, mimeType: i.mimeType, bytes: i.bytes }));
         if (e.origin === 'executor' && e.executorId !== undefined) turn.fromExecutor = { executorId: e.executorId, ...(executorNumbers.has(e.executorId) ? { number: executorNumbers.get(e.executorId)! } : {}), ...(e.mode === undefined ? {} : { mode: e.mode }) };
         t.turns.push(turn);
         break;

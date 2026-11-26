@@ -3,5 +3,5 @@
   "openai-compatible": { "kind": "openai-compatible", "url": "http://172.30.10.50:18900/v1", "egress": true, "auth": "none" },
   "cloud-keyed": { "kind": "openai-compatible", "url": "http://172.30.10.50:18900/v1", "egress": true, "auth": "tenant" },
   "ollama-host": { "kind": "ollama", "url": "http://host.docker.internal:11434/v1", "egress": false, "auth": "none" },
-  "claude-gate": { "kind": "openai-compatible", "url": "https://gate.zivodigital.cloud/v1", "egress": true, "auth": "tenant" }
+  "claude-gate": { "kind": "openai-compatible", "url": "https://gate.zivodigital.cloud/v1", "egress": true, "auth": "tenant", "imageInput": true }
 }

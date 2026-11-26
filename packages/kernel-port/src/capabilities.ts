@@ -63,6 +63,11 @@ export const KernelCapabilities = z.object({
    * `permissionTools.parseInstallTarget` and `authoringEnv` exist.
    */
   authoringComposition: z.boolean(),
+  /**
+   * Spec 052: prompts may carry inline images (PNG / JPEG / WebP / GIF). Whether a running instance accepts them also
+   * depends on its model (`KernelDriver.acceptsImages()`); absent = false.
+   */
+  promptImages: z.boolean().optional(),
 });
 export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
 

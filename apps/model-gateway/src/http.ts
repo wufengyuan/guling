@@ -6,7 +6,8 @@ import { AliasStreamRestorer, GatewayError, restoreAliasText, restoreAliases, ty
 import { backendRequest, readBody, type Resolver } from './backend-address.ts';
 import type { ListenerGuard } from './listener-class.ts';
 
-export const BODY_LIMIT = 4 * 1024 * 1024;
+/** Spec 052: 8 MiB, the runtime relay's model body limit (DSH bounds history images to 6 MiB of base64 per request). */
+export const BODY_LIMIT = 8 * 1024 * 1024;
 /** No byte from the backend for this long ends the request (idle, not total: long answers stream for minutes). */
 const BACKEND_IDLE_MS = 120_000;
 /** Largest non-streamed response and largest single SSE event the gateway holds in memory. */

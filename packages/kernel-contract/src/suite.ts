@@ -571,6 +571,38 @@ export function runContractSuite(name: string, makeFactory: () => Promise<Contra
       });
     });
 
+    // ── Spec 052: image prompts (capability promptImages; the instance declares them when its default model takes images) ──
+    describe('REQ-KER-003 图片提示（规格 052）', () => {
+      // A 32×32 synthetic PNG (DSH's attachment store normalises images; a real raster keeps it on its happy path).
+      const PNG = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAANElEQVR4nO3NMQ0AMAwDsCLpPUxFN2ADMww5K1ny73pnIh0qgUAgEOwI7kQ6JBAIBIIVwQcPS+w9gKr5sQAAAABJRU5ErkJggg==';
+      let inst: { driver: KernelDriver } | undefined;
+      beforeAll(async () => {
+        const imgProfile = KernelProfile.parse({ modelGateway: { baseUrl: rig.sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: ORCH, contextWindow: 131072, imageInput: true }], defaultModel: ORCH } });
+        const id = `contract-i-${randomBytes(3).toString('hex')}`;
+        const plan = withInstanceSecrets(factory.adapter.plan({ instanceId: id, profile: imgProfile }), keyFor(id));
+        inst = { driver: await factory.adapter.connect(await factory.launch(plan, SECRETS), imgProfile) };
+      });
+      afterAll(async () => {
+        await inst?.driver.shutdown().catch(() => undefined);
+      });
+
+      it('REQ-KER-003 声明 promptImages 的适配器：默认模型收图的实例接受图片，模型端收到 image_url 数据 URI；不收图的实例拒绝', async () => {
+        expect(factory.adapter.capabilities.promptImages).toBe(true);
+        expect(inst!.driver.acceptsImages?.()).toBe(true);
+        // The main instance's default model declares no image input: it does not accept images.
+        expect(rig.driver.acceptsImages?.() ?? false).toBe(false);
+        const s = await inst!.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: [] });
+        const events: HarnessEvent[] = [];
+        const off = inst!.driver.onEvent((e) => events.push(e));
+        expect((await inst!.driver.prompt(s.sessionId, '[[say:@images]] image-contract', [{ mimeType: 'image/png', data: PNG }])).stopReason).toBe('end_turn');
+        off();
+        const reply = events.filter((e) => e.type === 'message.delta' && e.sessionId === s.sessionId).map((e) => (e as { text: string }).text).join('');
+        expect(reply).toMatch(/^IMAGES:1:image\/(png|jpeg|webp)$/);
+        const req = lastRequestFor(rig.sim, 'image-contract');
+        console.log(JSON.stringify({ contract: 'prompt-images', kernel: factory.adapter.descriptor.kind, reply, requestBytes: JSON.stringify(req?.body ?? {}).length }));
+      });
+    });
+
     it('REQ-SES-006 实例退出时上报 instance.exited 且挂起调用失败', async () => {
       const s = await rig.driver.openSession({ workingDirectory: userDir('u1'), toolMounts: rig.mount(newCredential()) });
       const pending = rig.driver.prompt(s.sessionId, `[[call:${factory.adapter.mountedToolName(MOUNT, 'slow')} {"ms":20000}]]`);

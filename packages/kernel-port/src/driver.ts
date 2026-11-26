@@ -13,11 +13,25 @@ export interface OpenSessionRequest {
 
 export type StopReason = 'end_turn' | 'cancelled' | 'max_tokens' | 'refusal' | 'error';
 
+/** Spec 052: the image types a prompt may carry. */
+export const PROMPT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+export type PromptImageType = (typeof PROMPT_IMAGE_TYPES)[number];
+/** Spec 052: one inline prompt image; `data` is canonical base64. */
+export interface PromptImage {
+  mimeType: PromptImageType;
+  data: string;
+}
+
 /** Drives one running kernel instance (many sessions). */
 export interface KernelDriver {
   openSession(request: OpenSessionRequest): Promise<{ sessionId: string }>;
-  /** Resolves when the kernel finished the activity started by this prompt. */
-  prompt(sessionId: string, text: string): Promise<{ stopReason: StopReason }>;
+  /**
+   * Resolves when the kernel finished the activity started by this prompt. `images` (spec 052) only when
+   * `capabilities.promptImages` and `acceptsImages()` are true; otherwise the driver rejects them (`rpc-failed`).
+   */
+  prompt(sessionId: string, text: string, images?: readonly PromptImage[]): Promise<{ stopReason: StopReason }>;
+  /** Spec 052: whether this instance declared image prompts in its handshake. Absent = false. */
+  acceptsImages?(): boolean;
   cancel(sessionId: string): Promise<void>;
   setModel(sessionId: string, model: string): Promise<void>;
   closeSession(sessionId: string): Promise<void>;

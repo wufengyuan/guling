@@ -290,8 +290,16 @@ export function authoringLayerFor(rows: readonly string[], disabledRows: readonl
   };
 }
 
+/**
+ * Spec 052: request-level image bounds written only when a model declares image input. Every image in history is re-sent
+ * with every request; these keep a request under the runtime relay's 8 MiB model body limit (older images become DSH's own
+ * placeholder text). Per-image request version ≤ 768 KiB, all images of one request ≤ 6 MiB (base64).
+ */
+export const IMAGE_REQUEST_BOUNDS = { maxRequestImageBytes: 6 * 1024 * 1024, requestImageMaxBytes: 768 * 1024 } as const;
+
 function providerLayer(profile: KernelProfile): PatchEntry[] {
   const gw = profile.modelGateway;
+  const images = gw.models.some((m) => m.imageInput === true);
   return [
     {
       id: 'llm-pi-ai',
@@ -302,7 +310,10 @@ function providerLayer(profile: KernelProfile): PatchEntry[] {
             apiKeyEnv: gw.apiKeyEnv,
             api: 'openai-completions',
             baseURL: gw.baseUrl,
-            models: gw.models.map((m) => ({ id: m.id, ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}) })),
+            // Spec 052: `input` names the model's modalities; DSH's ACP agent declares image prompts only for a default
+            // model whose input includes `image` (T001: dsh-acp `supportsAcpImagePrompts`).
+            models: gw.models.map((m) => ({ id: m.id, ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}), ...(m.imageInput === true ? { input: ['text', 'image'] } : {}) })),
+            ...(images ? IMAGE_REQUEST_BOUNDS : {}),
           },
         },
       },
@@ -362,6 +373,8 @@ export const v0_2_2: DshDialect = {
     healthCheck: true,
     instructionBudgetBytes: INSTRUCTIONS_MAX_BYTES,
     authoringComposition: true,
+    // Spec 052: ACP `session/prompt` image blocks (dsh-acp `promptCapabilities.image`; contract: prompt-images).
+    promptImages: true,
   },
   // Spec 036 T001 E1(a) / (c): DSH merges the chain into one message widest first with this notice, and drops whole
   // levels broadest first when over budget. Pinned by instructions.contract.test.ts.

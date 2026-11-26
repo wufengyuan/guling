@@ -63,8 +63,23 @@ export function sessionHandlers(deps: ServerDeps, heartbeatMs = HEARTBEAT_MS): R
       return reply.status(204).send();
     },
     async sendMessage(req: FastifyRequest, reply: FastifyReply) {
-      const result = await svc.prompt(requireCtx(req).principal, (req.params as P).sessionId, (req.body as { text: string }).text);
+      const body = req.body as { text: string; images?: { mimeType: string; data: string }[] };
+      const result = await svc.prompt(requireCtx(req).principal, (req.params as P).sessionId, body.text, body.images ?? []);
       return reply.status(202).send(result);
+    },
+    // Spec 052: one message image of a session the caller may read; never cached, never sniffed, never active content.
+    async getSessionImage(req: FastifyRequest, reply: FastifyReply) {
+      const { sessionId, imageId } = req.params as P & { imageId: string };
+      const img = await svc.image(requireCtx(req).principal, sessionId, imageId);
+      return reply
+        .header('content-type', img.mimeType)
+        .header('cache-control', 'private, no-store')
+        .header('x-content-type-options', 'nosniff')
+        .header('content-security-policy', "default-src 'none'")
+        .header('content-disposition', 'inline')
+        // Security review L3: never embeddable from another site.
+        .header('cross-origin-resource-policy', 'same-origin')
+        .send(img.bytes);
     },
     async cancelSession(req: FastifyRequest, reply: FastifyReply) {
       await svc.cancel(requireCtx(req).principal, (req.params as P).sessionId);

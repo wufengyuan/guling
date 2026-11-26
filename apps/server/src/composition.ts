@@ -112,6 +112,7 @@ import {
   PgKernelPermissionOverdueSource,
   PgCredentialStore,
   PgEventStore,
+  PgSessionImageStore,
   PgInstanceStore,
   PgInstructionStore,
   PgLoginStore,
@@ -259,9 +260,9 @@ export interface RuntimeConfig {
   toolBusUrl: string;
   /** Prototype period: GULING_DEV_DOMAIN_ONLY_EGRESS=1 (compose-dev only) — the "only domain models" label is not shown. */
   devDomainOnlyEgress?: boolean;
-  /** Base URL of the data plane's internal API (write execution). */
   /** NFR-SEC-010 revision pending the user's decision: GULING_DEV_ROOT_SAMPLE_EXEMPTION=1 (compose-dev only). */
   devRootSampleExemption?: boolean;
+  /** Base URL of the data plane's internal API (write execution). */
   dataPlaneInternalUrl: string;
   /** Server's Ed25519 private key (PEM): signs internal tokens to the data plane. */
   serverSigningKeyPem: string;
@@ -778,8 +779,11 @@ export function composeServices(
     const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
     const ids = [orchestrator, ...rest];
     if (ids.some((id) => id !== DEFAULT_MODEL && !MODEL_NAME.test(id))) throw new DomainError('invalid', '空间的模型路由无效');
+    // Spec 052: a model accepts images when its catalog row's backend is declared `imageInput` in MODEL_BACKENDS_FILE.
+    const rows = await catalogRows(tenantId);
+    const imageInput = (id: string) => executorBackends.get(rows.get(id)?.backend ?? '')?.imageInput === true;
     return KernelProfile.parse({
-      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072 })), defaultModel: orchestrator },
+      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072, ...(imageInput(id) ? { imageInput: true } : {}) })), defaultModel: orchestrator },
     });
   };
   const kernelVersionFor = async (tenantId: string, spaceId: string) => {
@@ -798,6 +802,8 @@ export function composeServices(
     credentials,
     store: sessionStore,
     events: new EventLog(new PgEventStore(db, columns), log),
+    // Spec 052: message images (encrypted with the session column key, tenant RLS).
+    images: new PgSessionImageStore(db, columns),
     // Spec 020 M6: a session starts and a message reaches the kernel only when the tenant's column DEK is usable.
     cryptoGate: async (tenantId) => void (await columnKeys.prepare(tenantId, 64)),
     log,
@@ -960,7 +966,7 @@ export function composeServices(
   const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, hmac: envelope.hmac, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
   // Spec 024: executors — only in the executor pool (createExecutor answers 503 without an executor host).
   const modelCatalog = new PgModelCatalogStore(db);
-  const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean }>();
+  const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean; imageInput?: boolean }>();
   const catalogRows = async (tenantId: string) => new Map((await modelCatalog.list(tenantId)).map((m) => [m.name, { egress: m.egress, backend: m.backend }]));
   const executors = runtime.executor === undefined ? undefined : new ExecutorService({
     store: new PgExecutorStore(db),
@@ -1132,13 +1138,13 @@ export function composeServices(
     hostOf: async (tenantId, instanceId) => pool.personalLive(tenantId).find((r) => r.id === instanceId)?.host,
     currentArchives: async (tenantId, instanceId) => (await preparationStore?.latestOk(tenantId, instanceId))?.plugins.map((x) => ({ sha256: x.sha256, name: x.name })),
     catalog: (tenantId) => tx.inTenant(tenantId, () => marketRepo.catalog(tenantId)),
+    drafts: (tenantId, instanceId) => tx.inTenant(tenantId, () => marketRepo.pluginAppDrafts(tenantId, instanceId)),
     archive: (tenantId, instanceId, sha256) => tx.inTenant(tenantId, () => marketRepo.pluginAppArchive(tenantId, instanceId, sha256)),
     visible: (tenantId, instanceId, sha256) => tx.inTenant(tenantId, () => marketRepo.pluginAppVisible(tenantId, instanceId, sha256)),
     ...(intakeHost === undefined
       ? {}
       : {
           readFile: async (archive: Buffer, pkg: { name: string; version: string }, path: string) => {
-    drafts: (tenantId, instanceId) => tx.inTenant(tenantId, () => marketRepo.pluginAppDrafts(tenantId, instanceId)),
             const hostId = pickIntakeHost() ?? intakeHost.hosts()[0]?.hostId;
             if (hostId === undefined) throw new Error('no intake host');
             const job = `pa-${crypto.randomUUID()}`;

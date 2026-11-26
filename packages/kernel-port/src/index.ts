@@ -3,5 +3,5 @@ export { KernelProfile, ModelSpec, ToolMount, type KernelProfileInput } from './
 export { INSTANCE_ROOT_TOKEN, LaunchPlan, withInstanceSecrets, type AdapterLaunchPlan, type LaunchPlanInput, type StdioChannel } from './launch.ts';
 export { HarnessEvent, SKILL_NAME, TOOL_TITLE_MAX, type HarnessEventType } from './events.ts';
 export { KernelError, isKernelError, type KernelErrorCode } from './errors.ts';
-export { MAX_BUILD_PACKAGES, PACKAGE_VIEW_URL } from './driver.ts';
-export type { CompositionPolicy, ExecSpec, InstallTarget, InstanceComposition, InstanceRequest, KernelAdapter, KernelDriver, KernelPermissionRequest, KernelRow, McpServerDef, OpenSessionRequest, PermissionHandler, ProfilePreparation, StopReason, ToolOrigin } from './driver.ts';
+export { MAX_BUILD_PACKAGES, PACKAGE_VIEW_URL, PROMPT_IMAGE_TYPES } from './driver.ts';
+export type { CompositionPolicy, ExecSpec, InstallTarget, InstanceComposition, InstanceRequest, KernelAdapter, KernelDriver, KernelPermissionRequest, KernelRow, McpServerDef, OpenSessionRequest, PermissionHandler, ProfilePreparation, PromptImage, PromptImageType, StopReason, ToolOrigin } from './driver.ts';

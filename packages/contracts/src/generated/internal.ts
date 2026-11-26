@@ -332,8 +332,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。内核实例正在恢复时 503（规格 009）。 */
+        /** @description 发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。内核实例正在恢复时 503（规格 009）。
+         *     规格 052：可带图片（PNG / JPEG / WebP / GIF，每张 ≤ 5 MiB，每条 ≤ 5 张，请求体 ≤ 36 MiB）；文字与图片不能都为空。图片不合规则
+         *     （类型、字节头、大小、张数、非规范 base64）400 `image-invalid`；会话的模型或内核不支持图片输入 400 `images-unsupported`。
+         *     图片以会话列密钥加密保存，`user.message` 事件只带 `images: [{id, mimeType, bytes, sha256}]`，字节经 `getSessionImage` 读取。
+         *      */
         post: operations["sendMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{sessionId}/images/{imageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 规格 052：会话中随消息发送的一张图片（只有能读取该会话的成员；其他 404）。响应带 `Cache-Control: private, no-store`、`Cross-Origin-Resource-Policy: same-origin`、
+         *     `X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`；类型只会是 PNG / JPEG / WebP / GIF。
+         *      */
+        get: operations["getSessionImage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4402,6 +4425,12 @@ export interface operations {
             content: {
                 "application/json": {
                     text: string;
+                    images?: {
+                        /** @enum {string} */
+                        mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+                        /** @description 规范 base64（不带 data URI 前缀） */
+                        data: string;
+                    }[];
                 };
             };
         };
@@ -4423,6 +4452,37 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getSessionImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+                imageId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 图片字节 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                    "image/webp": string;
+                    "image/gif": string;
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };

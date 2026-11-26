@@ -141,7 +141,10 @@ export const api = {
   presetRevisions: (spaceId: string, presetId: string) => request<PresetRevision[]>('GET', `/api/spaces/${enc(spaceId)}/presets/${enc(presetId)}/revisions`),
   retirePreset: (spaceId: string, presetId: string, reason: string, endSessions: boolean) => request<{ closed: number }>('POST', `/api/spaces/${enc(spaceId)}/presets/${enc(presetId)}/retire`, { reason, endSessions }),
   closeSession: (id: string) => request<void>('DELETE', `/api/sessions/${id}`),
-  send: (id: string, text: string) => request<{ queued: number }>('POST', `/api/sessions/${id}/messages`, { text }),
+  /** Spec 052: `images` (base64, no data URI prefix) only when there are any. */
+  send: (id: string, text: string, images: readonly { mimeType: string; data: string }[] = []) => request<{ queued: number }>('POST', `/api/sessions/${id}/messages`, images.length === 0 ? { text } : { text, images }),
+  /** Spec 052: the address of a sent image (same-origin, cookie-authenticated). */
+  imageUrl: (sessionId: string, imageId: string) => `/api/sessions/${enc(sessionId)}/images/${enc(imageId)}`,
   cancel: (id: string) => request<void>('POST', `/api/sessions/${id}/cancel`),
   approvals: (status: ApprovalStatus = 'pending') => request<Approval[]>('GET', `/api/approvals?status=${status}`),
   /** Spec 023 AC11 (M5): `attestation` only with approving a write — the approver's statement, recorded in the audit. */

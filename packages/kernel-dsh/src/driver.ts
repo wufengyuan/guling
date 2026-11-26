@@ -3,7 +3,7 @@
 // id, its raw input frozen at request time, and only an `allow_once` option is ever selected (spec 040 AC10).
 import { createHash } from 'node:crypto';
 import * as acp from '@agentclientprotocol/sdk';
-import { KernelError, type HarnessEvent, type KernelDriver, type KernelProfile, type OpenSessionRequest, type PermissionHandler, type StdioChannel, type StopReason } from '@guling/kernel-port';
+import { KernelError, type HarnessEvent, type KernelDriver, type KernelProfile, type OpenSessionRequest, type PermissionHandler, type PromptImage, type StdioChannel, type StopReason } from '@guling/kernel-port';
 import type { DshDialect } from './dialects/types.ts';
 import { displayText, redact, redactText } from './redact.ts';
 
@@ -58,6 +58,8 @@ export class DshAcpDriver implements KernelDriver {
   private readonly profile: KernelProfile;
   private readonly channel: StdioChannel;
   private exited = false;
+  /** Spec 052: `promptCapabilities.image` from the handshake. */
+  private imagePrompts = false;
   private readonly exitedSignal: Promise<never>;
   private handler: PermissionHandler | undefined;
   private readonly sessions = new Map<string, SessionCalls>();
@@ -245,6 +247,8 @@ export class DshAcpDriver implements KernelDriver {
   /** Handshake; returns the agent name the kernel reports (if any). */
   async initialize(): Promise<string | undefined> {
     const res = await this.call('initialize', () => this.connection.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} }));
+    // Spec 052: whether the instance admits inline image prompts (its default model declares image input).
+    this.imagePrompts = res.agentCapabilities?.promptCapabilities?.image === true;
     return res.agentInfo?.name;
   }
 
@@ -254,8 +258,15 @@ export class DshAcpDriver implements KernelDriver {
     return { sessionId: res.sessionId };
   }
 
-  async prompt(sessionId: string, text: string): Promise<{ stopReason: StopReason }> {
-    const res = await this.call('session/prompt', () => this.connection.prompt({ sessionId, prompt: [{ type: 'text', text }] }));
+  acceptsImages(): boolean {
+    return this.imagePrompts;
+  }
+
+  async prompt(sessionId: string, text: string, images: readonly PromptImage[] = []): Promise<{ stopReason: StopReason }> {
+    if (images.length > 0 && !this.imagePrompts) throw new KernelError('rpc-failed', 'session/prompt: the instance did not declare image prompts');
+    // Spec 052: text first, then the images in order (ACP image blocks, canonical base64).
+    const prompt: acp.ContentBlock[] = [...(text === '' && images.length > 0 ? [] : [{ type: 'text' as const, text }]), ...images.map((i) => ({ type: 'image' as const, mimeType: i.mimeType, data: i.data }))];
+    const res = await this.call('session/prompt', () => this.connection.prompt({ sessionId, prompt }));
     const stopReason: StopReason = this.dialect.driver.stopReasons[res.stopReason] ?? 'error';
     this.emit({ type: 'turn.end', sessionId, stopReason });
     return { stopReason };

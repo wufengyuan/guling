@@ -558,7 +558,11 @@ paths:
       operationId: sendMessage
       x-req: [REQ-SES-007]
       tags: [sessions]
-      description: 发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。内核实例正在恢复时 503（规格 009）。
+      description: |
+        发送消息；同一会话串行处理，排队上限 4（含执行中的一轮，超出 429）。结果经事件流推送。内核实例正在恢复时 503（规格 009）。
+        规格 052：可带图片（PNG / JPEG / WebP / GIF，每张 ≤ 5 MiB，每条 ≤ 5 张，请求体 ≤ 36 MiB）；文字与图片不能都为空。图片不合规则
+        （类型、字节头、大小、张数、非规范 base64）400 `image-invalid`；会话的模型或内核不支持图片输入 400 `images-unsupported`。
+        图片以会话列密钥加密保存，`user.message` 事件只带 `images: [{id, mimeType, bytes, sha256}]`，字节经 `getSessionImage` 读取。
       parameters:
         - $ref: '#/components/parameters/SessionId'
       requestBody:
@@ -570,7 +574,17 @@ paths:
               additionalProperties: false
               required: [text]
               properties:
-                text: { type: string, minLength: 1, maxLength: 20000 }
+                text: { type: string, maxLength: 20000 }
+                images:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [mimeType, data]
+                    properties:
+                      mimeType: { type: string, enum: [image/png, image/jpeg, image/webp, image/gif] }
+                      data: { type: string, minLength: 4, maxLength: 6990508, description: 规范 base64（不带 data URI 前缀） }
       responses:
         '202':
           description: 已排队
@@ -585,6 +599,30 @@ paths:
         '429': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/images/{imageId}:
+    get:
+      operationId: getSessionImage
+      x-req: [REQ-SES-007]
+      tags: [sessions]
+      description: |
+        规格 052：会话中随消息发送的一张图片（只有能读取该会话的成员；其他 404）。响应带 `Cache-Control: private, no-store`、`Cross-Origin-Resource-Policy: same-origin`、
+        `X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`；类型只会是 PNG / JPEG / WebP / GIF。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - { name: imageId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 图片字节
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/sessions/{sessionId}/cancel:
     post:
       operationId: cancelSession

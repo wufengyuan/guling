@@ -53,6 +53,12 @@ export function encryptedColumn(table: string, column: string): EncryptedColumn 
   return c;
 }
 
+/**
+ * Spec 052: message images (migration 0049), encrypted from the first write — not in ENCRYPTED_COLUMNS, which is the
+ * R12 / backfill list of columns that once held plaintext. Session key, row key = the image id, ≤ 5 MiB.
+ */
+export const SESSION_IMAGE_DATA: EncryptedColumn = col('session_images', 'data', 'bytes', 5 * 1024 * 1024, 'session', 'id', true);
+
 /** Canonical row keys bound into the AAD (lowercase uuid; seq in decimal without leading zeros; handle first). */
 export const rowKeys = {
   id: (id: string) => id.toLowerCase(),

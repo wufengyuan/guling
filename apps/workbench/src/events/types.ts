@@ -55,7 +55,7 @@ type ApprovalOutcome = 'answered' | 'approved' | 'rejected' | 'expired';
 export interface Payloads {
   'session.started': { purpose?: string; kind?: 'standard' | 'authoring' };
   'session.domain-only': { domainOnly: boolean };
-  'user.message': { text: string; origin?: 'approval' | 'executor'; executorId?: string; mode?: 'A' | 'B' | 'B2' | 'C' };
+  'user.message': { text: string; origin?: 'approval' | 'executor'; executorId?: string; mode?: 'A' | 'B' | 'B2' | 'C'; images?: { id: string; mimeType: string; bytes: number; sha256: string }[] };
   'message.delta': { text: string };
   'thought.delta': { text: string };
   'tool.call': {

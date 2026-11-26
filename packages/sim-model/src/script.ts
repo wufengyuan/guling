@@ -9,7 +9,7 @@
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool' | 'developer';
-  content?: string | null | { type: string; text?: string }[];
+  content?: string | null | { type: string; text?: string; image_url?: { url?: string } }[];
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -146,6 +146,12 @@ export function decide(request: ChatRequest): Reply {
   //   [[say:@tools]]          → `TOOLS:<sorted JSON of the offered tool names>`
   //   [[say:@has:<token>]]    → `HAS:<token>:yes|no` (the token appears anywhere in the request but the asking message)
   if (say !== undefined && callsDone === 0 && say.name === '@tools') return { kind: 'text', text: `TOOLS:${JSON.stringify((request.tools ?? []).map((t) => t.function.name).toSorted())}` };
+  //   [[say:@images]]         → `IMAGES:<n>:<media types>` (spec 052: image_url data URIs in the current turn's user messages)
+  if (say !== undefined && callsDone === 0 && say.name === '@images') {
+    const urls = turn.filter((m) => m.role === 'user' && Array.isArray(m.content)).flatMap((m) => (m.content as { type: string; image_url?: { url?: string } }[]).filter((p) => p.type === 'image_url').map((p) => p.image_url?.url ?? ''));
+    const types = urls.map((u) => /^data:(image\/[a-z+]+);base64,/.exec(u)?.[1] ?? 'other');
+    return { kind: 'text', text: `IMAGES:${urls.length}:${types.join(',')}` };
+  }
   if (say !== undefined && callsDone === 0 && say.name.startsWith('@has:')) {
     const token = say.name.slice('@has:'.length);
     const context = [...messages.map((m) => textOf(m.content)).filter((t) => !t.includes('[[say:@has:')), JSON.stringify(request.tools ?? [])].join('\n');
