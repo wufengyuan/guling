@@ -44,6 +44,8 @@ describe('REQ-TEN-007 规格 017 AC15 会话中的紧急访问', () => {
     app();
     await userEvent.click((await screen.findAllByText('抢救'))[0]!);
     expect(screen.getByTestId('session-header-purpose').textContent).toBe('临床诊疗');
+    // 2026-11-26: the header names the session's own space
+    expect(screen.getByTestId('session-header-space').textContent).toBe(meBg.spaces[0]!.name);
     expect(await screen.findByTestId('break-glass-banner')).toBeTruthy();
     expect(screen.getByTestId('break-glass-countdown').textContent).toMatch(/^剩余 (09:5\d|10:00)$/);
     expect(screen.getByTestId('session-break-glass')).toBeTruthy(); // red mark in the list

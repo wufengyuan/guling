@@ -60,6 +60,7 @@ export const zh = {
     moreTools: '更多工具',
     workspaceFiles: '工作区文件',
     purposeHint: '会话用途决定可见数据的范围',
+    sessionSpaceHint: '本会话所在的工作区（空间）',
   },
   untitled: '新会话',
   status: { starting: '启动中', active: '进行中', interrupted: '已中断', closed: '已结束' } as Record<string, string>,

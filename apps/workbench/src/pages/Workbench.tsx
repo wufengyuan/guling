@@ -487,6 +487,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       />
     );
   } else if (session) {
+    const sessionSpaceName = me.spaces.find((x) => x.id === session.spaceId)?.name;
     const domainOnly = session.domainOnly === true || timeline.notices.some((n) => n.type === 'session.domain-only');
     main = (
       <>
@@ -494,6 +495,14 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           <span className="gl-head-title" title={session.title ?? undefined}>
             {displayTitle(session.title)}
           </span>
+          {/* 2026-11-26: the session's own space (工作区), which may differ from the one picked in the sidebar. */}
+          {sessionSpaceName !== undefined ? (
+            <Tooltip title={zh.shell.sessionSpaceHint}>
+              <span className="gl-chip" data-testid="session-header-space">
+                {sessionSpaceName}
+              </span>
+            </Tooltip>
+          ) : null}
           {authoringSession ? (
             <AuthoringLabel />
           ) : (
