@@ -1,6 +1,6 @@
 // Spec 042 2026-11-23 (DSH reference screenshots): the right panel — tabs with "+", a wide view and close. "+" opens the
-// "开始" page: 工作区文件, one tile per installed plugin (opens the plugin in a tab: its description, skills and a
-// placeholder for the plugin's own UI, which is not rendered yet), and 更多工具 (the plugin market). Guling's own tabs
+// "开始" page: 工作区文件, one tile per installed plugin (a plugin with an app opens its live panel, spec 051; any other
+// plugin opens a compact tab: description and skills), and 更多工具 (the plugin market). Guling's own tabs
 // (待办, 证据, 技能, 文件, 草稿) live here too.
 import { Button, Empty, Tag } from 'antd';
 import type { ReactNode } from 'react';
@@ -103,7 +103,7 @@ export function StartPage(props: {
   );
 }
 
-/** A plugin opened in a tab: what it brings, and the placeholder of its own UI (not rendered yet). */
+/** A plugin without an app opened in a tab: what it brings (description and skills). */
 export function PluginTab({ plugin, onOpenSkill, onDetail }: { plugin: MyPlugin; onOpenSkill?: (name: string) => void; onDetail(): void }) {
   const skills = plugin.skills ?? [];
   return (
@@ -116,11 +116,7 @@ export function PluginTab({ plugin, onOpenSkill, onDetail }: { plugin: MyPlugin;
         {(plugin.dataServers ?? []).length > 0 ? <Tag color="cyan">{zh.wb.plugins.dataPlugin}</Tag> : null}
         {plugin.status === 'pending-restart' ? <Tag color="gold">{zh.wb.plugins.status['pending-restart']}</Tag> : null}
       </div>
-      <div className="gl-placeholder" data-testid="plugin-app-placeholder">
-        <div style={{ fontWeight: 600, color: '#3d4451', marginBottom: 4 }}>{zh.shell.pluginApp}</div>
-        {zh.shell.pluginAppHint}
-      </div>
-      <div style={{ fontWeight: 600, margin: '16px 0 6px' }}>{zh.shell.pluginSkills}</div>
+      <div style={{ fontWeight: 600, margin: '12px 0 6px' }}>{zh.shell.pluginSkills}</div>
       {skills.length === 0 ? (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh.shell.pluginNoSkills} />
       ) : (

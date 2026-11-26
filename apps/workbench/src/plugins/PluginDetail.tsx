@@ -142,7 +142,16 @@ export function InstallDialog({ entry, mine, spaceId, open, onClose }: { entry: 
   );
 }
 
-export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData = false }: { source: 'platform' | 'tenant'; entryId: string; spaceId: string; onBack(): void; canInstallData?: boolean }) {
+export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData = false, canOpen, onOpen }: {
+  source: 'platform' | 'tenant';
+  entryId: string;
+  spaceId: string;
+  onBack(): void;
+  canInstallData?: boolean;
+  /** Spec 051: whether the session's instance has this plugin's app (root package name); `onOpen` opens it on the right. */
+  canOpen?: (packageName: string) => boolean;
+  onOpen?: (packageName: string, title: string) => void;
+}) {
   const qc = useQueryClient();
   const detail = useQuery({ queryKey: ['market-entry', source, entryId], queryFn: () => market.entry(source, entryId) });
   const mine = useMyPlugins(spaceId);
@@ -199,6 +208,10 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
               {T.install}
             </Button>
           )
+        ) : installed !== undefined && onOpen !== undefined && canOpen?.(e.packageName) === true ? (
+          <Button type="primary" size="large" onClick={() => onOpen(e.packageName, installed.title ?? e.title)} data-testid="detail-open">
+            {T.open}
+          </Button>
         ) : null}
       </div>
 

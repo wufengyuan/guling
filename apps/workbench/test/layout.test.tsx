@@ -33,7 +33,9 @@ describe('规格 042 布局', () => {
     expect(screen.getByTestId('start-page')).toBeTruthy();
     expect(screen.getAllByTestId('tile-plugin').length).toBe(myPlugins().plugins.length);
     await userEvent.click(screen.getAllByTestId('tile-plugin')[0]!);
-    expect(screen.getByTestId('plugin-app-placeholder').textContent).toContain('插件界面');
+    // A plugin without an app opens a compact tab (description and skills; no placeholder for an app).
+    expect(screen.getByTestId('plugin-tab')).toBeTruthy();
+    expect(screen.queryByText(/即将提供/)).toBeNull();
     await userEvent.click(within(nav).getByTestId('nav-plugins'));
     expect(await screen.findByTestId('plugins-page')).toBeTruthy();
     expect(location.hash).toBe('#/plugins/installed');

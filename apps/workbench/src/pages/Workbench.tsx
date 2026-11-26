@@ -189,7 +189,19 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const mine = useMyPlugins(spaceId ?? '', spaceId !== undefined && (personal || startOpen));
   const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
   // Spec 051: DSH plugin apps (the plugins' own browser modules, in sandboxed frames) in the right panel.
-  const apps = usePluginApps({ sessionId, enabled: personal, probing: startOpen, onActivate: (key) => (setRightOpen(true), setTab(key)) });
+  // On the plugin detail page with no session open, the space's latest personal session lends its instance (its apps).
+  const lender = route.view === 'plugin' && session === undefined
+    ? (sessions.data ?? []).filter((s) => s.spaceId === spaceId && s.instanceClass === 'personal' && s.kind !== 'authoring' && s.status === 'active').toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+    : undefined;
+  const appSessionId = lender?.id ?? sessionId;
+  const apps = usePluginApps({ sessionId: appSessionId, enabled: personal || lender !== undefined, probing: startOpen, onActivate: (key) => (setRightOpen(true), setTab(key)) });
+  const openPlugin = (p: MyPlugin) => {
+    const title = p.title ?? p.packageName;
+    if (apps.hasApp(p.packageName)) return apps.openApp(p.packageName, title);
+    setPluginTabs((list) => (list.some((x) => x.installId === p.installId) ? list : [...list, p]));
+    setRightOpen(true);
+    setTab(`plugin:${p.installId}`);
+  };
   const sessionSkills = useQuery({ queryKey: ['skills', sessionId], queryFn: () => market.skills(sessionId!), enabled: personal && sessionId !== undefined, staleTime: 30_000 });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances, enabled: personal });
   const sessionInstance = instances.data?.find((i) => (authoringSession ? i.instanceClass === 'authoring' && i.spaceId === session?.spaceId : i.instanceClass === 'personal' && i.spaceId === session?.spaceId && i.purpose === session?.purpose));
@@ -262,7 +274,10 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       key: `plugin:${p.installId}`,
       label: p.title ?? p.packageName,
       closable: true,
-      content: <PluginTab plugin={p} {...(personal ? { onOpenSkill: openSkill } : {})} onDetail={() => go({ view: 'plugin', source: p.source as 'platform' | 'tenant', entryId: p.entryId })} />,
+      // Spec 051: a plugin whose app the instance has renders its live panel (also for a tab opened before the list came).
+      content: apps.hasApp(p.packageName)
+        ? apps.appFrame(p.packageName, p.title ?? p.packageName)
+        : <PluginTab plugin={p} {...(personal ? { onOpenSkill: openSkill } : {})} onDetail={() => go({ view: 'plugin', source: p.source as 'platform' | 'tenant', entryId: p.entryId })} />,
     })),
     ...apps.tabs,
     ...(startOpen
@@ -274,10 +289,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
             <StartPage
               plugins={mine.data?.plugins ?? []}
               onFiles={() => setTab('files')}
-              onPlugin={(p) => {
-                setPluginTabs((list) => (list.some((x) => x.installId === p.installId) ? list : [...list, p]));
-                setTab(`plugin:${p.installId}`);
-              }}
+              onPlugin={openPlugin}
               onMore={() => go({ view: 'plugins', tab: 'discover' })}
               appTiles={apps.tiles}
               onAppTile={apps.open}
@@ -460,7 +472,20 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   } else if (route.view === 'plugins') {
     main = <PluginsPage spaceId={spaceId} tab={route.tab} onTab={(t) => go({ view: 'plugins', tab: t })} onOpen={(source, entryId) => go({ view: 'plugin', source: source as 'platform' | 'tenant', entryId })} onAuthoring={openAuthoring} {...(reviewerId === undefined ? {} : { reviewerId })} canInstallData={me.member.tenantRoles.includes('tenant_admin')} />;
   } else if (route.view === 'plugin') {
-    main = <PluginDetail source={route.source} entryId={route.entryId} spaceId={spaceId} onBack={() => go({ view: 'plugins', tab: 'installed' })} canInstallData={me.member.tenantRoles.includes('tenant_admin')} />;
+    main = (
+      <PluginDetail
+        source={route.source}
+        entryId={route.entryId}
+        spaceId={spaceId}
+        onBack={() => go({ view: 'plugins', tab: 'installed' })}
+        canInstallData={me.member.tenantRoles.includes('tenant_admin')}
+        canOpen={apps.hasApp}
+        onOpen={(packageName, title) => {
+          if (lender !== undefined) setSessionId(lender.id);
+          apps.openApp(packageName, title);
+        }}
+      />
+    );
   } else if (session) {
     const domainOnly = session.domainOnly === true || timeline.notices.some((n) => n.type === 'session.domain-only');
     main = (

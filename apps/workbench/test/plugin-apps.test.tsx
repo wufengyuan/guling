@@ -5,6 +5,7 @@ import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { parseFrameMessage, svgDataUrl } from '../src/plugin-frame/protocol.ts';
 import { fromBase64, PluginAppFrame, toBase64 } from '../src/plugin-apps/PluginAppFrame.tsx';
+import { defaultView } from '../src/plugin-apps/usePluginApps.tsx';
 
 describe('REQ-PLG-001 插件框架消息（规格 051）', () => {
   it('只接受协议内的消息；路径、方法、类型越界的 fetch 一律丢弃', () => {
@@ -36,6 +37,12 @@ describe('REQ-PLG-001 插件框架消息（规格 051）', () => {
     window.dispatchEvent(new MessageEvent('message', { data: { t: 'ready' }, origin: 'null', source: window }));
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+
+  it('打开插件即显示其界面：首个引导入口，其次首个左侧面板入口，都没有则无可打开界面', () => {
+    expect(defaultView({ guide: [{ defId: 'a', kind: 'k2', entryId: 'e', order: 2, title: 'B' }, { defId: 'a', kind: 'k1', entryId: 'e', order: 1, title: 'A' }], panels: [{ id: 'p', label: 'P', order: 0 }] })).toEqual({ slot: 'tab', kind: 'k1' });
+    expect(defaultView({ guide: [], panels: [{ id: 'p2', label: 'P2', order: 2 }, { id: 'p1', label: 'P1', order: 1 }] })).toEqual({ slot: 'main', id: 'p1' });
+    expect(defaultView({ guide: [], panels: [] })).toBeUndefined();
   });
 
   it('请求体 base64 往返不变', () => {
