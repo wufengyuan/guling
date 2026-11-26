@@ -1,7 +1,7 @@
 // Interface copy (Chinese) in one place.
 export const zh = {
   product: '古灵',
-  productSub: '临床智能体工作台',
+  productSub: '古珀智能体工作台',
   login: {
     title: '登录古灵',
     tenant: '租户代码',
