@@ -32,7 +32,7 @@ import { vulndbRecord } from './market-checks.ts';
 import { Bao, opsToken } from './openbao.ts';
 import { modelKeyPath, tenantIdOf } from './secrets-cli.ts';
 import { ENV_PATH, stackPaths, stackRunner } from './compose.ts';
-import { createHash } from 'node:crypto';
+import { hashByName } from '@guling/crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { archiveBytes, packDir, packFromRegistry, parseSpec, type RegistryRecord } from '../../plugin-archive/src/index.ts';
@@ -66,7 +66,7 @@ async function packCached(spec: string): Promise<{ bytes: Buffer; sha256: string
   if (existsSync(file)) {
     const c = JSON.parse(readFileSync(file, 'utf8')) as { bytes: string; sha256: string; records: RegistryRecord[]; registry: string };
     const bytes = Buffer.from(c.bytes, 'base64');
-    if (createHash('sha256').update(bytes).digest('hex') === c.sha256) return { ...c, bytes };
+    if (hashByName('sha256')?.hex(bytes) === c.sha256) return { ...c, bytes };
   }
   const r = await packFromRegistry(spec, { registry: NPM_REGISTRY });
   mkdirSync(NPM_APP_CACHE, { recursive: true });
