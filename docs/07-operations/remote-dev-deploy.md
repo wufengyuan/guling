@@ -38,6 +38,17 @@
 - **构建加速（只在服务器的构建上下文副本里改，不进 git）**：apt 指向 `mirrors.aliyun.com`；仓库根目录写 `.npmrc`（`registry=https://registry.npmmirror.com/`）。镜像内的 pnpm 12 不读 `npm_config_registry`，不写 `.npmrc` 时会回退到 registry.npmjs.org。
 - **amd64 锁定值**：首次 amd64 构建时登记了 Trivy、pnpm 原生二进制与 gVisor 二进制的杂凑（各锁文件注释写明方法）。
 
+- **AppArmor（用户 2026-11-26 批准方案 A）**：覆盖文件只对插件运行器、数据运行器与个人宿主设 `apparmor=unconfined`（seccomp 与能力集合不变），其余容器保持 `docker-default`。
+- **cgroup 位置**：cgroupfs 驱动在 cgroup v2 上把 `cgroup_parent: guling-*.slice` 建在 dockerd 自己的 cgroup 下（`/sys/fs/cgroup/system.slice/guling-*.slice`），不在根下。覆盖文件把各外部监督进程的只读挂载源改到实际位置（`GULING_CGROUP_ROOT` 可改前缀）；否则监督看到的是空目录，数据运行器判定为 unavailable。
+
+## 经宿主现有 nginx 的 HTTPS 入口（用户 2026-11-26 批准）
+
+- 只新增一个文件 `/etc/nginx/sites-available/zz-guling`（及 `sites-enabled` 中的链接）：`listen 443 ssl http2`、`server_name guling.gupo.com`，反代到 `http://127.0.0.1:18180`（WebSocket 头、SSE 不缓冲、1 小时读超时、`client_max_body_size 64m`）。命名 `zz-` 使其排在已有站点之后，不成为 443 的缺省站点；不改 `nginx.conf` 与已有站点。
+- 证书：`/etc/nginx/guling-tls/current.{crt,key}` 先指向临时自签名证书；正式证书用 DNS-01（`certbot certonly --manual --preferred-challenges dns -d guling.gupo.com`，TXT 记录名 `_acme-challenge.guling.gupo.com`），取得后把 `current.*` 链接改指 `/etc/letsencrypt/live/guling.gupo.com/` 再 `nginx -t && systemctl reload nginx`。手动 DNS-01 不会自动续期（90 天）。
+- 古灵侧无需改配置：edge 把 `Host` 原样转给 server，server 的同源检查比较 `Origin` 与 `Host`；`COOKIE_SECURE=false` 的 Cookie 在 HTTPS 下照常可用。
+- 生效：`nginx -t && systemctl reload nginx`（平滑重载，不重启）。
+- 移除：`rm /etc/nginx/sites-enabled/zz-guling /etc/nginx/sites-available/zz-guling && rm -rf /etc/nginx/guling-tls && nginx -t && systemctl reload nginx`。
+
 ## 回退
 
 ```

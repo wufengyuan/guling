@@ -36,3 +36,43 @@ services:
     security_opt: !override ["no-new-privileges:true", "seccomp=./seccomp/runtime-personal.json", "apparmor=unconfined"]
   runtime-dsh-pn1: *personal-apparmor
   runtime-dsh-prt: *personal-apparmor
+  # Native Docker with the cgroupfs driver on cgroup v2 nests `cgroup_parent: guling-*.slice` under dockerd's own
+  # cgroup (here /sys/fs/cgroup/system.slice/…), not at the cgroup root as in the Docker Desktop VM. The external
+  # supervisors observe the slice their runner lives in, so their read-only bind source follows the real location
+  # (same target; compose merges volumes by target). Override the prefix with GULING_CGROUP_ROOT if dockerd runs elsewhere.
+  runtime-dsh-np-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-runtime-np.slice", target: /obs/slice, read_only: true }
+  runtime-dsh-exec-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-runtime-exec.slice", target: /obs/slice, read_only: true }
+  runtime-dsh-p1-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-runtime-p1.slice", target: /obs/slice, read_only: true }
+  runtime-dsh-pn1-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-runtime-pn1.slice", target: /obs/slice, read_only: true }
+  runtime-dsh-p2-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-runtime-p2.slice", target: /obs/slice, read_only: true }
+  runtime-dsh-prt-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-runtime-prt.slice", target: /obs/slice, read_only: true }
+  plugin-runner-t1-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-plugin-t1.slice", target: /obs/slice, read_only: true }
+  plugin-runner-t2-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-plugin-t2.slice", target: /obs/slice, read_only: true }
+  plugin-runner-p1-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-plugin-p1.slice", target: /obs/slice, read_only: true }
+  plugin-runner-p2-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-plugin-p2.slice", target: /obs/slice, read_only: true }
+  data-runner-t1-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-data-t1.slice", target: /obs/slice, read_only: true }
+  data-runner-t2-sup:
+    volumes:
+      - { type: bind, source: "${GULING_CGROUP_ROOT:-/sys/fs/cgroup/system.slice}/guling-data-t2.slice", target: /obs/slice, read_only: true }
