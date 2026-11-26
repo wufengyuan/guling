@@ -188,11 +188,15 @@ export class PreparationPipeline {
         if (rebuildReason !== undefined) {
           this.setPhase(i.instanceId, 'rebuild');
           const tr = this.clock.now().getTime();
-          await this.hosts.rebuild(i.hostId, i.instanceId).catch((e) => fail('rebuild', 'host-error', 'failed', e));
+          // A host that does not know the instance (its container was recreated: data lived in its tmpfs) has nothing to
+          // rebuild or quarantine — the instance starts from empty homes and workspace anyway.
+          const fresh = (e: unknown) => (e as PersonalHostError | undefined)?.reason === 'not-found';
+          let hostFresh = false;
+          await this.hosts.rebuild(i.hostId, i.instanceId).catch((e) => (fresh(e) ? void (hostFresh = true) : fail('rebuild', 'host-error', 'failed', e)));
           timings.rebuildMs = this.clock.now().getTime() - tr;
           this.setPhase(i.instanceId, 'quarantine');
           const tq = this.clock.now().getTime();
-          const report = await this.hosts.workspaceOp(i.hostId, i.instanceId, 'quarantine').catch((e: unknown) => fail('quarantine', String((e as PersonalHostError)?.reason ?? '').includes('fallback') ? 'quarantine-fallback-failed' : 'workspace-op-failed', 'failed', e));
+          const report = hostFresh ? {} : await this.hosts.workspaceOp(i.hostId, i.instanceId, 'quarantine').catch((e: unknown) => fail('quarantine', String((e as PersonalHostError)?.reason ?? '').includes('fallback') ? 'quarantine-fallback-failed' : 'workspace-op-failed', 'failed', e));
           timings.quarantineMs = this.clock.now().getTime() - tq;
           quarantine = { dir: typeof report.dir === 'string' ? report.dir : null, moved: Number(report.moved ?? 0), gitConfigs: Number(report.gitConfigs ?? 0), removedKeys: Number(report.removedKeys ?? 0), fallbackDirs: Number(report.fallbackDirs ?? 0) };
           if (quarantine.fallbackDirs > 0) this.log({ level: 'alert', event: 'workspace.quarantine-fallback', tenantId: i.tenantId, instanceId: i.instanceId, dirs: quarantine.fallbackDirs });

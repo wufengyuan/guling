@@ -29,7 +29,7 @@ const prep: ProfilePreparation = {
 };
 const adapter = { profilePreparation: prep } as unknown as KernelAdapter;
 
-function rig(o: { prep?: ProfilePreparation; auditFails?: string; prepareThrows?: Error; prepareExit?: number[]; verifyRows?: (gen: number) => KernelRow[]; served?: { name: string; version: string }[]; report?: string; buildOk?: boolean[]; admission?: () => Promise<{ name: string; version: string; integrity: string; approved: boolean; publicRecord: boolean }[]>; admissible?: (gen: number) => Promise<boolean> } = {}) {
+function rig(o: { rebuildUnknown?: boolean; prep?: ProfilePreparation; auditFails?: string; prepareThrows?: Error; prepareExit?: number[]; verifyRows?: (gen: number) => KernelRow[]; served?: { name: string; version: string }[]; report?: string; buildOk?: boolean[]; admission?: () => Promise<{ name: string; version: string; integrity: string; approved: boolean; publicRecord: boolean }[]>; admissible?: (gen: number) => Promise<boolean> } = {}) {
   const records: PreparationRecord[] = [];
   const calls: string[] = [];
   const exits = [...(o.prepareExit ?? [])];
@@ -47,7 +47,10 @@ function rig(o: { prep?: ProfilePreparation; auditFails?: string; prepareThrows?
       calls.push(`verify:g${r.generation}`);
       return { code: 0, stdout: dump(o.verifyRows?.(r.generation) ?? []), ms: 3 };
     },
-    rebuild: async () => void calls.push('rebuild'),
+    rebuild: async () => {
+      calls.push('rebuild');
+      if (o.rebuildUnknown === true) throw new PersonalHostError('invalid', 'rebuild: HTTP 404', 'not-found');
+    },
     build: async (_h: string, _i: string, r: { generation: number; exec: { args: string[] } }) => {
       calls.push(`build:g${r.generation}:${r.exec.args.join(',')}`);
       if (builds.shift() === false) throw new PersonalHostError('invalid', 'build: HTTP 422 build-failed', 'build-failed');
@@ -120,6 +123,13 @@ describe('REQ-KER-011 准备流水线（规格 040 设计 3.4）', () => {
     expect(s.records.at(-1)!.outcome).toBe('refused');
     const b = rig({ served: [{ name: 'b', version: '1.0.0' }] });
     await expect(b.run([ref('b', { packages: [{ name: 'b', version: '1.0.0', integrity: 'x', hasInstallScript: true }] })])).rejects.toMatchObject({ failureCode: 'build-not-approved' });
+  });
+
+  it('REQ-KER-011 宿主不认识该实例（容器重建，数据在其 tmpfs 中已不在）：没有可重建的内容，不隔离工作区，照常重新准备', async () => {
+    const set = [ref('a')];
+    const r = rig({ rebuildUnknown: true, verifyRows: (g) => (g === 1 ? [...rowsFor(set), { id: 'smuggled', bundle: '@x/y', enabled: true }] : rowsFor(set)) });
+    await r.run(set);
+    expect(r.calls).toEqual(['prepare:g1:1:1', 'verify:g1', 'rebuild', 'prepare:g2:1:1', 'verify:g2']);
   });
 
   it('REQ-KER-011 核对失败即重建后重新准备，仍失败则不启动', async () => {
