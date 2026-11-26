@@ -79,7 +79,7 @@ export function StartPage(props: {
           <IconFolder size={20} /> {zh.shell.workspaceFiles}
         </button>
         {(props.appTiles ?? []).map((t) => (
-          <button key={t.key} type="button" className="gl-tile" onClick={() => props.onAppTile?.(t)} data-testid="tile-plugin-app" title={t.description}>
+          <button key={t.key} type="button" className="gl-tile" onClick={() => props.onAppTile?.(t)} data-testid="tile-plugin-app" data-app={t.appId} title={t.description}>
             {tileIcon(t.iconSvg) !== undefined ? <img src={tileIcon(t.iconSvg)} alt="" width={20} height={20} /> : <IconPlugin size={20} />} {t.title}
             <span className="gl-meta" style={{ marginLeft: 'auto', fontSize: 11 }}>插件</span>
           </button>

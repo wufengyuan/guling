@@ -6,14 +6,18 @@ import { compilePatches, DIALECTS } from '../src/index.ts';
 import { parseDumpConfig } from '../src/dump-config.ts';
 
 const profile = KernelProfile.parse({ modelGateway: { baseUrl: 'http://gw/v1', apiKeyEnv: 'K', models: [{ id: 'orch' }], defaultModel: 'orch' } });
-type Entry = { id?: string; insert?: { id: string; name: string; config: Record<string, unknown> }[] };
+type Entry = { id?: string; insert?: { id: string; name: string; config?: Record<string, unknown> }[] };
 const inserts = (content: string) => (JSON.parse(content) as Entry[]).flatMap((e) => e.insert ?? []);
 
 describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 插件应用的 Web 服务行', (_id, dialect) => {
   it('REQ-PLG-001 个人与创作层插入只绑回环的 dsh-host-webserver 行；共享实例不插入', () => {
     for (const policy of ['personal', 'personal-no-local-tools', ...(dialect.authoring ? (['authoring'] as const) : [])] as const) {
       const files = compilePatches(dialect, profile, { policy, memberDisabledRows: [] });
-      expect(inserts(files.at(-1)!.content)).toEqual([{ id: 'guling-plugin-webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 18090 } }]);
+      expect(inserts(files.at(-1)!.content)).toEqual([
+        { id: 'guling-plugin-webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 18090 } },
+        // spec 051 revision: Guling's connection provider, loaded from the sandbox root by absolute file URL
+        { id: 'guling-plugin-connection', name: 'file:///opt/guling/dsh/guling-connection.mjs' },
+      ]);
     }
     for (const f of compilePatches(dialect, profile)) expect(inserts(f.content)).toEqual([]);
     for (const f of compilePatches(dialect, profile, { policy: 'baseline', memberDisabledRows: [] })) expect(inserts(f.content)).toEqual([]);
@@ -23,7 +27,11 @@ describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 插件应用的 Web �
     const prep = dialect.profilePreparation;
     for (const policy of ['personal', 'personal-no-local-tools', ...(dialect.authoring ? (['authoring'] as const) : [])] as const) {
       expect(prep.baseRows[policy]?.find((r) => r.id === 'guling-plugin-webserver')).toEqual({ id: 'guling-plugin-webserver', bundle: 'guling-layer', enabled: true });
+      expect(prep.baseRows[policy]?.find((r) => r.id === 'guling-plugin-connection')).toEqual({ id: 'guling-plugin-connection', bundle: 'guling-layer', enabled: true });
     }
+    expect(prep.baseRows.baseline.some((r) => r.id === 'guling-plugin-connection')).toBe(false);
+    expect(prep.basePackages!['guling-plugin-connection']).toBe('file:///opt/guling/dsh/guling-connection.mjs');
+    expect(prep.pluginRowPackages!.allowed).not.toContain('file:///opt/guling/dsh/guling-connection.mjs');
     expect(prep.baseRows.baseline.some((r) => r.id === 'guling-plugin-webserver')).toBe(false);
     expect(prep.basePackages!['guling-plugin-webserver']).toBe('@deepseek-ai/dsh-host-webserver');
     expect(prep.pluginRowPackages!.allowed).not.toContain('@deepseek-ai/dsh-host-webserver');

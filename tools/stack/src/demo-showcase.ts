@@ -18,7 +18,9 @@
 // - Plugin apps (spec 051) installed at tenant scope, so every member sees their tiles in the right panel's "开始" page:
 //   the fixture 医疗数据治理流水线（演示） and, when present in the platform market, the community plugin 慢病健康管理专家团
 //   (imported here first from --ext <dir>, default .tmp/dsh-plugins-ext/flying-ovaltine_chronic-care-workbench, a
-//   downloaded DSH plugin directory that is only packed, never executed). A member's next new session recomposes their
+//   downloaded DSH plugin directory that is only packed, never executed), and the user's npm plugins 医疗数据治理流水线
+//   (dsh-medical-pipeline) and 基层慢病全周期管理闭环 (dsh-chronic-care-pipeline), packed from the npm registry
+//   (DEMO_NPM_REGISTRY, cached under .tmp/dsh-plugins-ext/npm-archives). A member's next new session recomposes their
 //   personal instance with the tenant installs; the tiles come from that instance.
 // - Leftovers of `pnpm stack:smoke` in the demo tenant disabled at the end (smoke-cleanup.ts).
 // Synthetic data only. Usage: node tools/stack/src/demo-showcase.ts [--no-session] [--no-claude] [--ext <dir>]
@@ -30,9 +32,10 @@ import { vulndbRecord } from './market-checks.ts';
 import { Bao, opsToken } from './openbao.ts';
 import { modelKeyPath, tenantIdOf } from './secrets-cli.ts';
 import { ENV_PATH, stackPaths, stackRunner } from './compose.ts';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { archiveBytes, packDir } from '../../plugin-archive/src/index.ts';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { archiveBytes, packDir, packFromRegistry, parseSpec, type RegistryRecord } from '../../plugin-archive/src/index.ts';
 import { cleanSmokeLeftovers, SMOKE_SPACE } from './smoke-cleanup.ts';
 
 const SPACE = '演示内科';
@@ -47,9 +50,29 @@ const PLUGINS: { fixture: string; title: string; description: string }[] = [
 ];
 const DOCTOR_PLUGIN = 'wb-demo';
 /** Plugin apps installed at tenant scope (root package names in the platform market). */
-const TENANT_APPS = ['@guling-fixture/dsh-pipeline-demo', 'dsh-chronic-care-team'];
+const TENANT_APPS = ['@guling-fixture/dsh-pipeline-demo', 'dsh-chronic-care-team', 'dsh-medical-pipeline', 'dsh-chronic-care-pipeline'];
 /** The community DSH plugin app (downloaded directory; packed only) and its market entry. */
 const EXT_APP = { dir: '.tmp/dsh-plugins-ext/flying-ovaltine_chronic-care-workbench', title: '慢病健康管理专家团（社区插件）', description: '社区 DSH 插件应用（原样入库）：慢病健康管理专家团的右侧面板' };
+/** The user's DSH plugins on npm (run unchanged: Python backend, `ctx.connection` RPC; spec 051 revision 2026-11-26). */
+const NPM_APPS = [
+  { spec: 'dsh-medical-pipeline@0.1.3', title: '医疗数据治理流水线', description: 'DSH 插件（npm 原样入库）：医疗数据采集治理自动化流水线与数据工厂可视化，Python 后端' },
+  { spec: 'dsh-chronic-care-pipeline@0.2.1', title: '基层慢病全周期管理闭环', description: 'DSH 插件（npm 原样入库）：基层慢病随访、复核、预警与转诊的闭环运行，Python 后端' },
+];
+const NPM_REGISTRY = process.env.DEMO_NPM_REGISTRY ?? 'https://registry.npmjs.org/';
+const NPM_APP_CACHE = '.tmp/dsh-plugins-ext/npm-archives';
+/** packFromRegistry with an on-disk cache (archive + registry record, keyed by the spec). */
+async function packCached(spec: string): Promise<{ bytes: Buffer; sha256: string; records: RegistryRecord[]; registry: string }> {
+  const file = join(NPM_APP_CACHE, `${spec.replace(/[^A-Za-z0-9.@-]/g, '_')}.json`);
+  if (existsSync(file)) {
+    const c = JSON.parse(readFileSync(file, 'utf8')) as { bytes: string; sha256: string; records: RegistryRecord[]; registry: string };
+    const bytes = Buffer.from(c.bytes, 'base64');
+    if (createHash('sha256').update(bytes).digest('hex') === c.sha256) return { ...c, bytes };
+  }
+  const r = await packFromRegistry(spec, { registry: NPM_REGISTRY });
+  mkdirSync(NPM_APP_CACHE, { recursive: true });
+  writeFileSync(file, JSON.stringify({ ...r, bytes: r.bytes.toString('base64') }));
+  return r;
+}
 /** Claude via the egress gateway (catalog name, deployment backend, OpenBao key name, backend model id). */
 const CLAUDE = { name: 'claude', backend: 'claude-gate', keyName: 'claude-gate', model: process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-6' };
 
@@ -214,6 +237,52 @@ async function main(): Promise<void> {
     }
   }
 
+  // A packed plugin archive: imported (unless the market has it), reviewed by `reviewer`, opened for the tenant.
+  const publishArchive = async (bytes: Buffer, sha256: string, packageName: string, title: string, description: string, exemptSamples?: string): Promise<void> => {
+    let ids = ((await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; sha256: string }[]).find((x) => x.sha256 === sha256);
+    if (ids === undefined) {
+      const q = new URLSearchParams({ expectSha256: sha256, reviewerId: reviewer.id, entry: JSON.stringify({ packageName, title, description }) });
+      const imp = await admin('POST', `/api/platform/market/imports?${q}`, bytes, 'application/octet-stream');
+      if (![200, 201].includes(imp.status)) throw new Error(`导入 ${imp.status} ${(await imp.text()).slice(0, 200)}`);
+      ids = { ...((await imp.json()) as { versionId: string; entryId: string }), sha256 };
+    }
+    let meta = { state: 'checking', rejectCode: null as string | null, reviewerId: null as string | null };
+    const waitChecked = async () => {
+      for (let i = 0; i < 150 && meta.state === 'checking'; i++) {
+        meta = ((await (await admin('GET', `/api/platform/market/versions/${ids!.versionId}`)).json()) as { meta: typeof meta }).meta;
+        if (meta.state === 'checking') await sleep(2000);
+      }
+    };
+    await waitChecked();
+    // Imported before the NFR-SEC-010 revision: rejected for its sample files; recheck (now asks for the exemption).
+    if (meta.state === 'rejected' && meta.rejectCode === 'sensitive-root' && exemptSamples !== undefined) {
+      const rc = await admin('POST', `/api/platform/market/versions/${ids.versionId}/recheck`, {});
+      if (![200, 204].includes(rc.status)) throw new Error(`重新入库 ${rc.status} ${(await rc.text()).slice(0, 200)}`);
+      meta.state = 'checking';
+      await waitChecked();
+    }
+    // The plugin's own published synthetic sample files hit the sensitive-data rules: the platform admin exempts exactly
+    // those content hits of this root package (NFR-SEC-010 revision 2026-11-26, pending the user's confirmation), then rechecks.
+    if (meta.state === 'needs-decision' && exemptSamples !== undefined) {
+      const reqs = (await (await admin('GET', '/api/platform/market/package-requests')).json()) as { kind: string; name: string; version: string; integrity: string; detail: { findings?: { location: string }[] } }[];
+      for (const q of reqs.filter((x) => x.kind === 'sensitive-exemption' && x.name === packageName && (x.detail.findings ?? []).every((f) => f.location === 'content'))) {
+        const d = await admin('POST', '/api/platform/market/package-decisions', { kind: q.kind, name: q.name, version: q.version, integrity: q.integrity, detail: q.detail, reason: exemptSamples });
+        if (![201, 409].includes(d.status)) throw new Error(`豁免 ${d.status} ${(await d.text()).slice(0, 200)}`);
+      }
+      const rc = await admin('POST', `/api/platform/market/versions/${ids.versionId}/recheck`, {});
+      if (![200, 204].includes(rc.status)) throw new Error(`重新入库 ${rc.status} ${(await rc.text()).slice(0, 200)}`);
+      meta.state = 'checking';
+      await waitChecked();
+    }
+    if (meta.state === 'pending-review') {
+      if (meta.reviewerId !== reviewer.id) await admin('POST', `/api/platform/market/versions/${ids.versionId}/reviewer`, { reviewerId: reviewer.id });
+      const d = await rev('POST', `/api/platform/market/versions/${ids.versionId}/decision`, { decision: 'approve', archiveSha256: sha256 });
+      if (d.status !== 204) throw new Error(`批准 ${d.status} ${(await d.text()).slice(0, 200)}`);
+    } else if (meta.state !== 'published') throw new Error(`入库结果 ${meta.state} ${meta.rejectCode ?? ''}`);
+    if (!(await openings()).includes(ids.entryId)) await admin('POST', '/api/admin/market/platform-openings', { entryId: ids.entryId });
+    log(`平台市场已发布并开放：${title}`);
+  };
+
   // The community plugin app (packed from the downloaded directory, reviewed and opened like the fixtures).
   const extArg = process.argv.indexOf('--ext');
   const extDir = resolve(extArg === -1 ? EXT_APP.dir : process.argv[extArg + 1]!);
@@ -221,29 +290,24 @@ async function main(): Promise<void> {
     try {
       const root = packDir(extDir);
       const { bytes, sha256 } = archiveBytes(root, []);
-      let ids = ((await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; sha256: string }[]).find((x) => x.sha256 === sha256);
-      if (ids === undefined) {
-        const q = new URLSearchParams({ expectSha256: sha256, reviewerId: reviewer.id, entry: JSON.stringify({ packageName: root.name, title: EXT_APP.title, description: EXT_APP.description }) });
-        const imp = await admin('POST', `/api/platform/market/imports?${q}`, bytes, 'application/octet-stream');
-        if (![200, 201].includes(imp.status)) throw new Error(`导入 ${imp.status} ${(await imp.text()).slice(0, 200)}`);
-        ids = { ...((await imp.json()) as { versionId: string; entryId: string }), sha256 };
-      }
-      let meta = { state: 'checking', rejectCode: null as string | null, reviewerId: null as string | null };
-      for (let i = 0; i < 150 && meta.state === 'checking'; i++) {
-        meta = ((await (await admin('GET', `/api/platform/market/versions/${ids.versionId}`)).json()) as { meta: typeof meta }).meta;
-        if (meta.state === 'checking') await sleep(2000);
-      }
-      if (meta.state === 'pending-review') {
-        if (meta.reviewerId !== reviewer.id) await admin('POST', `/api/platform/market/versions/${ids.versionId}/reviewer`, { reviewerId: reviewer.id });
-        const d = await rev('POST', `/api/platform/market/versions/${ids.versionId}/decision`, { decision: 'approve', archiveSha256: sha256 });
-        if (d.status !== 204) throw new Error(`批准 ${d.status} ${(await d.text()).slice(0, 200)}`);
-      } else if (meta.state !== 'published') throw new Error(`入库结果 ${meta.state} ${meta.rejectCode ?? ''}`);
-      if (!(await openings()).includes(ids.entryId)) await admin('POST', '/api/admin/market/platform-openings', { entryId: ids.entryId });
-      log(`平台市场已发布并开放：${EXT_APP.title}`);
+      await publishArchive(bytes, sha256, root.name, EXT_APP.title, EXT_APP.description);
     } catch (error) {
       log(`社区插件 ${EXT_APP.title} 未就绪：${(error as Error).message}`);
     }
   } else log(`没有社区插件目录 ${extDir}，跳过 ${EXT_APP.title}`);
+
+  // DSH plugins published on npm (the user's own): packed from the registry (spec 041, the same as
+  // `pnpm plugin-archive:pack`; the download is data only, never executed here) with its public registry record, cached
+  // under NPM_APP_CACHE so a rerun needs no network.
+  for (const app of NPM_APPS) {
+    try {
+      const { bytes, sha256, records: appRecords, registry } = await packCached(app.spec);
+      await admin('POST', '/api/platform/market/registry-records', { registry, records: appRecords });
+      await publishArchive(bytes, sha256, parseSpec(app.spec).name, app.title, app.description, '插件作者随包发布的示例数据文件（README 声明为程序生成的虚构数据）；只豁免该版本文件内容中的命中');
+    } catch (error) {
+      log(`npm 插件 ${app.title} 未就绪：${(error as Error).message}`);
+    }
+  }
 
   // Plugin apps at tenant scope: every member of every space gets them (their next new session recomposes the instance).
   const versions = (await (await admin('GET', '/api/platform/market/versions')).json()) as { versionId: string; entryId: string; packageName: string; entryTitle: string; state: string; createdAt: string }[];

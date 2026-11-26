@@ -80,7 +80,10 @@ function octalField(b: Buffer, zeroOrEmpty = false): boolean {
 }
 function headerStrict(h: Buffer): boolean {
   if (!afterNul(h.subarray(0, 100)) || !afterNul(h.subarray(345, 500))) return false;
-  if (![[100, 108], [108, 116], [116, 124], [124, 136], [136, 148]].every(([a, b]) => octalField(h.subarray(a, b)))) return false;
+  if (![[100, 108], [124, 136], [136, 148]].every(([a, b]) => octalField(h.subarray(a, b)))) return false;
+  // uid / gid: strict octal, or all NUL (read as 0) — some npm packers leave them empty (e.g. dsh-medical-pipeline
+  // 0.1.3 on npm, 2026-11-26); an all-NUL field carries no byte of data, so every byte stays accounted for.
+  if (![[108, 116], [116, 124]].every(([a, b]) => zero(h.subarray(a, b)) || octalField(h.subarray(a, b)))) return false;
   if (h.subarray(257, 263).toString('latin1') !== 'ustar\0' || h.subarray(263, 265).toString('latin1') !== '00') return false;
   if (!octalField(h.subarray(329, 337), true) || !octalField(h.subarray(337, 345), true)) return false;
   return zero(h.subarray(500, 512));

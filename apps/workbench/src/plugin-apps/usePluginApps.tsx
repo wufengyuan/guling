@@ -7,7 +7,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useState, type ReactNode } from 'react';
 import { pluginApps } from '../api/plugin-apps.ts';
-import { svgDataUrl, type FrameView, type GuideTile, type PanelEntry } from '../plugin-frame/protocol.ts';
+import { svgDataUrl, type DockEntry, type FrameView, type GuideTile, type PanelEntry } from '../plugin-frame/protocol.ts';
 import { PluginAppFrame } from './PluginAppFrame.tsx';
 
 export interface AppTile {
@@ -28,12 +28,12 @@ interface OpenTab {
 
 interface SessionState {
   sessionId: string | undefined;
-  registered: Record<string, { guide: GuideTile[]; panels: PanelEntry[] }>;
+  registered: Record<string, { guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[] }>;
   failed: Record<string, string>;
   open: OpenTab[];
 }
 
-const tileKey = (appId: string, view: FrameView) => `app:${appId}:${view.slot === 'tab' ? `tab:${view.kind}` : `main:${view.id}`}`;
+const tileKey = (appId: string, view: FrameView) => `app:${appId}:${view.slot === 'tab' ? `tab:${view.kind}` : `${view.slot}:${view.id}`}`;
 const autoKey = (appId: string) => `app:${appId}:auto`;
 
 /** The view a plugin opens with: its first guide entry, else its first left-panel entry. */
@@ -129,6 +129,15 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
     return <PluginAppFrame key={`${sessionId}:${key}:${JSON.stringify(shown)}`} sessionId={sessionId} appId={appId} title={title} view={shown} onOpenTab={onOpenTab} />;
   };
   const tabs = sessionId === undefined ? [] : open.map((t) => ({ key: t.key, label: t.title, closable: true, content: frame(t.key, t.appId, t.title, t.view) }));
+  /** Composer decorations (`conversation.composer.dock`, DSH Creator's decoration template), in registration order. */
+  const docks: ReactNode =
+    sessionId === undefined
+      ? null
+      : apps.flatMap((a) =>
+          (registered[a.id]?.docks ?? []).toSorted((x, y) => x.order - y.order).map((d) => (
+            <PluginAppFrame key={`dock:${sessionId}:${a.id}:${d.id}`} sessionId={sessionId} appId={a.id} title={`${a.title} · 装饰`} view={{ slot: 'dock', id: d.id }} compact />
+          )),
+        ).slice(0, 8); // security review L7: at most 8 decoration frames in all
   const appIds = new Set(apps.map((a) => a.id));
   /** Opens a plugin's app in a tab of its own (default view). */
   const openApp = (appId: string, title: string) => {
@@ -143,6 +152,7 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
     /** Apps that registered nothing to open, or failed (shown by the start page as an explanation). */
     failed: apps.filter((a) => failed[a.id] !== undefined && !tiled.has(a.id)).map((a) => ({ appId: a.id, title: a.title, message: failed[a.id]! })),
     probes,
+    docks,
     tabs,
     isAppTab: (key: string) => key.startsWith('app:'),
     open: (tile: AppTile) => openView(tile.appId, tile.title, tile.view),

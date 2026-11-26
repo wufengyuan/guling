@@ -18,6 +18,17 @@ describe('REQ-PLG-001 插件框架消息（规格 051）', () => {
     expect(parseFrameMessage('ready')).toBeUndefined();
   });
 
+  it('规格 051 修订：不支持的接口、下载与打开文档消息按协议严格解析（文件名去路径、类型不可信时为八位字节流、上限 32 MiB）', () => {
+    expect(parseFrameMessage({ t: 'unsupported', api: 'ctx.remote（Typert 远程服务 $mount）\u202e' })).toEqual({ t: 'unsupported', api: 'ctx.remote（Typert 远程服务 $mount）' });
+    expect(parseFrameMessage({ t: 'unsupported', api: '' })).toBeUndefined();
+    const body = new ArrayBuffer(4);
+    expect(parseFrameMessage({ t: 'download', name: '../../etc/报告.xlsx', mime: 'application/vnd.ms-excel', body })).toEqual({ t: 'download', name: '_.._etc_报告.xlsx', mime: 'application/vnd.ms-excel', body });
+    expect(parseFrameMessage({ t: 'open-document', name: 'r.html', mime: 'text/html; charset=utf-8', body })).toMatchObject({ mime: 'text/html' });
+    expect(parseFrameMessage({ t: 'download', name: 'x', mime: '<script>', body })).toMatchObject({ mime: 'application/octet-stream', name: 'x' });
+    expect(parseFrameMessage({ t: 'download', name: 'x', mime: 'text/plain', body: 'not-a-buffer' })).toBeUndefined();
+    expect(parseFrameMessage({ t: 'download', name: 'x', mime: 'text/plain', body: new ArrayBuffer(32 * 1024 * 1024 + 1) })).toBeUndefined();
+  });
+
   it('磁贴标题去掉控制字符并截断；图标只接受 SVG 文本，只以 data URL 显示', () => {
     const m = parseFrameMessage({ t: 'registered', guide: [{ defId: 'x', kind: 'k', entryId: 'e', order: 1, title: '流水线\u202e\u0007', iconSvg: '<img src=x onerror=alert(1)>' }, { defId: 'x', kind: 'bad kind', entryId: 'e', title: 't' }], panels: [] });
     expect(m).toEqual({ t: 'registered', guide: [{ defId: 'x', kind: 'k', entryId: 'e', order: 1, title: '流水线' }], panels: [] });

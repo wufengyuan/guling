@@ -194,7 +194,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     ? (sessions.data ?? []).filter((s) => s.spaceId === spaceId && s.instanceClass === 'personal' && s.kind !== 'authoring' && s.status === 'active').toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     : undefined;
   const appSessionId = lender?.id ?? sessionId;
-  const apps = usePluginApps({ sessionId: appSessionId, enabled: personal || lender !== undefined, probing: startOpen, onActivate: (key) => (setRightOpen(true), setTab(key)) });
+  // DSH activates `immediately` client modules at start: with a personal session open the apps' modules run (hidden
+  // probes) so composer decorations show and the start page's tiles are ready.
+  const apps = usePluginApps({ sessionId: appSessionId, enabled: personal || lender !== undefined, probing: startOpen || (personal && session !== undefined), onActivate: (key) => (setRightOpen(true), setTab(key)) });
   const openPlugin = (p: MyPlugin) => {
     const title = p.title ?? p.packageName;
     if (apps.hasApp(p.packageName)) return apps.openApp(p.packageName, title);
@@ -295,7 +297,6 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               onAppTile={apps.open}
               appIds={new Set(apps.tiles.map((t) => t.appId))}
               appFailures={apps.failed}
-              probes={apps.probes}
             />
           ),
         }]
@@ -567,6 +568,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
             titles={titles}
             trace={convTab === 'trace'}
             hideDomainOnlyNotice={domainOnly}
+            composerDock={apps.docks}
             {...(authoringSession ? { welcome: zh.authoring.welcome } : {})}
             {...(route0 === undefined ? {} : { model: { name: route0.name, egress: route0.egress } })}
             {...(personal && sessionInstance?.capabilityPolicy === 'personal-no-local-tools' ? { permissionMode: '只读工作区（本地工具关闭）' } : {})}
@@ -615,6 +617,8 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         {rightPanel}
       </div>
       {/* Spec 042 2026-11-23: settings is a modal over the current view (DSH). */}
+        {/* Spec 051: the apps' hidden probe frames (start page tiles, composer decorations), mounted once here. */}
+        {apps.probes}
       <Modal open={route.view === 'settings'} title={zh.shell.settings} footer={null} width={880} onCancel={() => go({ view: 'chat' })} destroyOnHidden>
         {spaceId !== undefined ? <SettingsPage spaceId={spaceId} me={me} /> : <Empty description={zh.noSpace} />}
       </Modal>

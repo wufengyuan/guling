@@ -426,6 +426,11 @@ describe('ustar 头与 gzip 头的每个字段（安全复审 M1 残留）', () 
     expect(codes(run(patchHeader(a(), 0, 100, '00006a4')))).toContain('tar-header');
     expect(codes(run(patchHeader(a(), 0, 136, '+0000000000')))).toContain('tar-header');
   });
+  it('REQ-PLG-004 uid / gid 可为全 NUL（按 0 读，部分 npm 打包器如此写）；其他非八进制内容仍拒绝', () => {
+    expect(codes(run(patchHeader(a(), 0, 108, '\0'.repeat(16))))).not.toContain('tar-header');
+    expect(codes(run(patchHeader(a(), 0, 108, 'x\0\0\0\0\0\0\0')))).toContain('tar-header');
+    expect(codes(run(patchHeader(a(), 0, 116, '\0\0\0\0\0\0\0x')))).toContain('tar-header');
+  });
   it('REQ-PLG-004 magic 与版本须为 POSIX ustar', () => {
     expect(codes(run(patchHeader(a(), 0, 257, 'ustar  \0')))).toContain('tar-header');
   });

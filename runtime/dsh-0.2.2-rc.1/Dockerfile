@@ -92,14 +92,28 @@ RUN A=$( [ "$TARGETARCH" = amd64 ] && echo 64bit || echo ARM64 ) \
  && mkdir -p /opt/yaml && tar -xzf /yaml.tgz -C /opt/yaml --strip-components=1 --no-same-owner && rm /yaml.tgz
 
 # 规格 051：插件 Host 拉起的 Python 后端（"后端就绪 · Python 3.x"）。沙箱根带 Debian bookworm 的 python3 3.11.2：逐包固定版本、
-# 取自镜像已信任的 Debian 签名源（不新增下载渠道，随 Debian 安全更新升级时改这里的版本）。只有标准库；沙箱无网络，运行时没有 pip。
+# 取自镜像已信任的 Debian 签名源（不新增下载渠道，随 Debian 安全更新升级时改这里的版本）。
+# 规格 051 修订（2026-11-26）：DSH 插件照常 `python3 -m venv` 后 `pip install -r requirements.txt`（如 dsh-medical-pipeline），
+# 故另带 Debian 的 venv / ensurepip 轮子；沙箱无网络，pip 只经 /etc/pip.conf 从下面的离线轮子仓安装。
 FROM runtime AS sbxbase
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3=3.11.2-1+b1 python3-minimal=3.11.2-1+b1 libpython3-stdlib=3.11.2-1+b1 \
       python3.11=3.11.2-6+deb12u9 python3.11-minimal=3.11.2-6+deb12u9 libpython3.11-stdlib=3.11.2-6+deb12u9 libpython3.11-minimal=3.11.2-6+deb12u9 \
+      python3-venv=3.11.2-1+b1 python3.11-venv=3.11.2-6+deb12u9 python3-pip-whl=23.0.1+dfsg-1 python3-setuptools-whl=66.1.1-1+deb12u2 \
  && rm -rf /var/lib/apt/lists/* \
- && python3 --version | grep -qx 'Python 3.11.2'
+ && python3 --version | grep -qx 'Python 3.11.2' \
+ && python3 -m venv /tmp/venv-check && /tmp/venv-check/bin/python -m pip --version && rm -rf /tmp/venv-check
+
+# 规格 051 修订：离线 Python 轮子仓。按 runtime/sandbox-python/requirements.lock 逐包核对 SHA-256 下载（只要轮子、不解依赖），
+# 并在一次性 venv 中只从轮子仓安装、导入，确认闭包完整。下载用的 pip 只在本阶段，不进沙箱根。
+FROM sbxbase AS pywheels
+ARG PIP_INDEX_URL=https://pypi.org/simple
+COPY runtime/sandbox-python/requirements.lock /tmp/requirements.lock
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip=23.0.1+dfsg-1 && rm -rf /var/lib/apt/lists/* \
+ && pip3 download --no-deps --only-binary=:all: --require-hashes --index-url "$PIP_INDEX_URL" -r /tmp/requirements.lock -d /opt/pywheels \
+ && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q --no-index --find-links /opt/pywheels fastapi uvicorn openpyxl \
+ && /tmp/v/bin/python -c 'import fastapi, uvicorn, openpyxl, pydantic_core' && rm -rf /tmp/v
 
 # 专用只读沙箱根：DSH 运行时阶段的文件系统（另加上面的 python3），去掉 /app、实例目录与工作区，去掉全部 setuid / setgid 位。
 FROM ${NODE_IMAGE} AS sbxroot
@@ -117,7 +131,12 @@ COPY packages/core/src/market/display.ts /opt/sbxroot/opt/guling/core/market/
 COPY packages/core/src/egress-guard.ts /opt/sbxroot/opt/guling/core/
 COPY --from=sbxtools /opt/yaml /opt/sbxroot/opt/guling/core/node_modules/yaml
 COPY --from=sbxtools /opt/trivy/trivy /opt/sbxroot/opt/trivy/trivy
+COPY --from=pywheels /opt/pywheels /opt/sbxroot/opt/guling/pywheels
+# 规格 051 修订：古灵的 connection 提供者（个人 / 创作层以绝对 file URL 加载的 DSH 插件行 guling-plugin-connection）。
+COPY packages/kernel-dsh/host-plugins/guling-connection.mjs /opt/sbxroot/opt/guling/dsh/guling-connection.mjs
 RUN set -eu; R=/opt/sbxroot; \
+  printf '[global]\nno-index = true\nfind-links = /opt/guling/pywheels\ndisable-pip-version-check = true\n' > "$R/etc/pip.conf"; chmod 0644 "$R/etc/pip.conf"; \
+  chmod -R a+rX,go-w "$R/opt/guling/pywheels"; chmod 0755 "$R/opt/guling/dsh"; chmod 0644 "$R/opt/guling/dsh/guling-connection.mjs"; \
   rm -rf "$R/app" "$R/var/lib/guling" "$R/data" "$R/etc/ssl/private"; \
   chmod 0755 "$R/usr/local/bin/pnpm"; \
   mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws" "$R/ws" "$R/presets" "$R/roots/dsh-home" "$R/roots/agents-home"; \

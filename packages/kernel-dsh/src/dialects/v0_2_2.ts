@@ -241,7 +241,17 @@ export const PLUGIN_WEBSERVER_PORT = 18090;
  * allowlist is unchanged, so a plugin row still cannot load this package.
  */
 export const PLUGIN_WEBSERVER_ROW = { id: 'guling-plugin-webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: PLUGIN_WEBSERVER_PORT } } as const;
-const pluginWebServer = (): LayerEntry => ({ insert: [{ ...PLUGIN_WEBSERVER_ROW, config: { ...PLUGIN_WEBSERVER_ROW.config } }] });
+/**
+ * Spec 051 revision (2026-11-26): Guling's `connection` provider (`packages/kernel-dsh/host-plugins/guling-connection.mjs`,
+ * copied into the sandbox root by the runtime image). DSH plugins register their browser operations on the Host
+ * `connection` service (`inject = ['connection']`, e.g. dsh-medical-pipeline); DSH's own provider authenticates with the
+ * `dsh web` launch token, which Guling never uses, so this one serves the same wire protocol on the loopback web server
+ * whose only way in is the app tunnel. Personal and authoring layers only, next to the web server row; a base row of those
+ * policies (`pnpm kernel:base-rows`); not loadable by a plugin row.
+ */
+export const PLUGIN_CONNECTION_FILE = '/opt/guling/dsh/guling-connection.mjs';
+export const PLUGIN_CONNECTION_ROW = { id: 'guling-plugin-connection', name: `file://${PLUGIN_CONNECTION_FILE}` } as const;
+const pluginWebServer = (): LayerEntry => ({ insert: [{ ...PLUGIN_WEBSERVER_ROW, config: { ...PLUGIN_WEBSERVER_ROW.config } }, { ...PLUGIN_CONNECTION_ROW }] });
 
 /** The personal layer for a row set (shared by later dialects that add rows). */
 export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[], baseRows: Readonly<Record<string, readonly { id: string }[]>>) {

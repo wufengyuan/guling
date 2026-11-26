@@ -64,7 +64,7 @@ export function filterSkills(skills: readonly SessionSkill[], query: string): Se
  * (name, description, plugin title), the composer is DSH-style with a status line; `trace` (the header's "轨迹" tab) shows
  * every event; without it the "显示全部事件" switch stays in the record. `welcome` is shown before the first turn.
  */
-export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void; trace?: boolean; welcome?: string; banner?: ReactNode; hideDomainOnlyNotice?: boolean; model?: { name: string; egress: boolean }; permissionMode?: string } & TurnExtras) {
+export function Conversation(props: { session: Session; events: SessionEvent[]; selectedTool: string | undefined; onSelectTool(id: string): void; onSkillsLoaded?: (skills: SessionSkill[]) => void; trace?: boolean; welcome?: string; banner?: ReactNode; hideDomainOnlyNotice?: boolean; model?: { name: string; egress: boolean }; permissionMode?: string; composerDock?: ReactNode } & TurnExtras) {
   const timeline = useMemo(() => reduceEvents(props.events), [props.events]);
   const reveal = useRevealView();
   const [text, setText] = useState('');
@@ -204,6 +204,8 @@ export function Conversation(props: { session: Session; events: SessionEvent[]; 
               {skills.data?.partial ? <div className="gl-meta" style={{ padding: '4px 10px' }}>{zh.wb.skills.partial}</div> : null}
             </div>
           ) : null}
+          {/* Spec 051 revision: plugins' composer decorations (`conversation.composer.dock`), each in its own sandboxed frame. */}
+          {props.composerDock ? <div className="gl-composer-dock" data-testid="composer-dock" style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, alignItems: 'flex-end' }}>{props.composerDock}</div> : null}
           <Sender
             value={text}
             onChange={(v) => setText(v)}

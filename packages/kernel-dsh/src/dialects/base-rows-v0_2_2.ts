@@ -210,6 +210,7 @@ const PERSONAL: readonly Tuple[] = [
   ["acp-app-startup","@deepseek-ai/dsh-acp-app",true],
   ["acp","@deepseek-ai/dsh-acp-app",true],
   ["guling-plugin-webserver","guling-layer",true],
+  ["guling-plugin-connection","guling-layer",true],
 ];
 const PERSONAL_NO_LOCAL_TOOLS: readonly Tuple[] = [
   ["tool-plugin-manager","@deepseek-ai/dsh-base",false],
@@ -312,6 +313,7 @@ const PERSONAL_NO_LOCAL_TOOLS: readonly Tuple[] = [
   ["acp-app-startup","@deepseek-ai/dsh-acp-app",true],
   ["acp","@deepseek-ai/dsh-acp-app",true],
   ["guling-plugin-webserver","guling-layer",true],
+  ["guling-plugin-connection","guling-layer",true],
 ];
 const AUTHORING: readonly Tuple[] = [
   ["tool-plugin-manager","@deepseek-ai/dsh-base",true],
@@ -414,6 +416,7 @@ const AUTHORING: readonly Tuple[] = [
   ["acp-app-startup","@deepseek-ai/dsh-acp-app",true],
   ["acp","@deepseek-ai/dsh-acp-app",true],
   ["guling-plugin-webserver","guling-layer",true],
+  ["guling-plugin-connection","guling-layer",true],
 ];
 
 export const BASE_ROWS_V0_2_2: PolicyRecord<readonly KernelRow[]> = {
@@ -451,6 +454,7 @@ export const BASE_ROW_PACKAGES_V0_2_2: Readonly<Record<string, string>> = {
   "fs-sandbox": "@deepseek-ai/dsh-fs-sandbox",
   "goal": "@deepseek-ai/dsh-goal",
   "goal-round-driver": "@deepseek-ai/dsh-goal-round-driver",
+  "guling-plugin-connection": "file:///opt/guling/dsh/guling-connection.mjs",
   "guling-plugin-webserver": "@deepseek-ai/dsh-host-webserver",
   "hmr": "@deepseek-ai/dsh-hmr",
   "image-offload": "@deepseek-ai/dsh-compaction-image-offload",
@@ -656,6 +660,7 @@ export const BASE_ROW_SHAPES_V0_2_2: PolicyRecord<Readonly<Record<string, BaseRo
     "fs-sandbox": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal-round-driver": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    "guling-plugin-connection": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-webserver": {"keys":["config","id","name"],"configSha256":"f80830eb5f02885534f89a0299b80a5cf9daa6838bbe0d4de1c96a54e4012be7","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "hmr": {"keys":["config","id","name"],"configSha256":"017d1b3141c8513471ad6d10320730ea717fd533d7758a6c96fd07fbc357f955","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "image-offload": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
@@ -758,6 +763,7 @@ export const BASE_ROW_SHAPES_V0_2_2: PolicyRecord<Readonly<Record<string, BaseRo
     "fs-sandbox": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal-round-driver": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    "guling-plugin-connection": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-webserver": {"keys":["config","id","name"],"configSha256":"f80830eb5f02885534f89a0299b80a5cf9daa6838bbe0d4de1c96a54e4012be7","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "hmr": {"keys":["config","id","name"],"configSha256":"017d1b3141c8513471ad6d10320730ea717fd533d7758a6c96fd07fbc357f955","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "image-offload": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
@@ -860,6 +866,7 @@ export const BASE_ROW_SHAPES_V0_2_2: PolicyRecord<Readonly<Record<string, BaseRo
     "fs-sandbox": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal-round-driver": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    "guling-plugin-connection": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-webserver": {"keys":["config","id","name"],"configSha256":"f80830eb5f02885534f89a0299b80a5cf9daa6838bbe0d4de1c96a54e4012be7","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "hmr": {"keys":["config","id","name"],"configSha256":"017d1b3141c8513471ad6d10320730ea717fd533d7758a6c96fd07fbc357f955","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "image-offload": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},

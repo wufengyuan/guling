@@ -6,8 +6,17 @@ export const FRAME_URL = '/plugin-frame/index.html';
 /** Request bodies a module may send (the server re-checks). */
 export const FRAME_BODY_MAX = 16 * 1024 * 1024;
 export const ICON_SVG_MAX = 20_000;
+/** Files a module may hand over for saving or viewing. */
+export const FRAME_DOC_MAX = 32 * 1024 * 1024;
 
-export type FrameView = { slot: 'tab'; kind: string; params?: unknown } | { slot: 'main'; id: string };
+/** `dock`: a `conversation.composer.dock` registration (DSH Creator's decoration template), shown next to the composer. */
+export type FrameView = { slot: 'tab'; kind: string; params?: unknown } | { slot: 'main'; id: string } | { slot: 'dock'; id: string };
+export interface DockEntry {
+  id: string;
+  order: number;
+}
+/** Largest size a composer decoration frame may ask for (CSS px). */
+export const DOCK_MAX = { w: 480, h: 160 } as const;
 
 export interface GuideTile {
   /** The tab type's definition id and kind (what picking the tile opens). */
@@ -34,10 +43,18 @@ export type ParentToFrame =
 
 export type FrameToParent =
   | { t: 'ready' }
-  | { t: 'registered'; guide: GuideTile[]; panels: PanelEntry[] }
+  | { t: 'registered'; guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[] }
+  /** The rendered size of a `dock` view (the workbench clamps it to DOCK_MAX). */
+  | { t: 'resize'; w: number; h: number }
   | { t: 'fetch'; id: number; method: string; path: string; headers: Record<string, string>; body: ArrayBuffer | null }
   | { t: 'open-tab'; kind: string; params?: unknown }
-  | { t: 'failed'; message: string };
+  | { t: 'failed'; message: string }
+  /** Spec 051 revision: a DSH client API this host does not provide (shown in the panel, never silent). */
+  | { t: 'unsupported'; api: string }
+  /** A blob: / data: link with `download`: the workbench saves the bytes as a file (never renders them). */
+  | { t: 'download'; name: string; mime: string; body: ArrayBuffer }
+  /** `window.open(blob:)`: the workbench shows the document in a script-less frame (HTML) or saves it. */
+  | { t: 'open-document'; name: string; mime: string; body: ArrayBuffer };
 
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const PATH = /^\/(?!\/)[\x21-\x7e]{0,2046}$/;
@@ -87,7 +104,28 @@ export function parseFrameMessage(data: unknown): FrameToParent | undefined {
         const iconSvg = svg(p.iconSvg);
         panels.push({ id: p.id, label, order: typeof p.order === 'number' && Number.isFinite(p.order) ? p.order : 0, ...(iconSvg ? { iconSvg } : {}) });
       }
-      return { t: 'registered', guide, panels };
+      const docks: DockEntry[] = [];
+      for (const d of Array.isArray(data.docks) ? data.docks.slice(0, 8) : []) {
+        if (!isObj(d) || typeof d.id !== 'string' || !KIND.test(d.id)) continue;
+        docks.push({ id: d.id, order: typeof d.order === 'number' && Number.isFinite(d.order) ? d.order : 0 });
+      }
+      return { t: 'registered', guide, panels, ...(docks.length > 0 ? { docks } : {}) };
+    }
+    case 'resize': {
+      if (typeof data.w !== 'number' || typeof data.h !== 'number' || !Number.isFinite(data.w) || !Number.isFinite(data.h)) return undefined;
+      return { t: 'resize', w: Math.max(0, Math.min(DOCK_MAX.w, Math.ceil(data.w))), h: Math.max(0, Math.min(DOCK_MAX.h, Math.ceil(data.h))) };
+    }
+    case 'unsupported': {
+      const api = text(data.api, 120);
+      return api === undefined || api === '' ? undefined : { t: 'unsupported', api };
+    }
+    case 'download':
+    case 'open-document': {
+      if (!(data.body instanceof ArrayBuffer) || data.body.byteLength > FRAME_DOC_MAX) return undefined;
+      // A file name only (no path, no control or bidi characters); the type is advisory and never trusted for rendering.
+      const name = (text(data.name, 200) ?? '').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '').trim() || 'download';
+      const mime = typeof data.mime === 'string' && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(data.mime.split(';')[0]!.trim()) ? data.mime.split(';')[0]!.trim().toLowerCase() : 'application/octet-stream';
+      return { t: data.t, name, mime, body: data.body };
     }
     case 'fetch': {
       if (typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || typeof data.method !== 'string' || !METHODS.has(data.method) || typeof data.path !== 'string' || !PATH.test(data.path)) return undefined;

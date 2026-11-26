@@ -20,7 +20,7 @@ export interface PatchEntry {
 
 /** Spec 051: a patch-layer entry that appends rows (the loader's `insert`); only Guling's own personal / authoring layers. */
 export interface InsertEntry {
-  insert: readonly { id: string; name: string; config: Record<string, unknown> }[];
+  insert: readonly { id: string; name: string; config?: Record<string, unknown> }[];
 }
 
 export type LayerEntry = PatchEntry | InsertEntry;
