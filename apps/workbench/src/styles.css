@@ -143,6 +143,44 @@ body { background: var(--paper); color: var(--ink); }
 .gl-settings-nav { width: 180px; flex: none; padding-right: 12px; }
 .gl-settings-body { flex: 1; min-width: 0; padding-left: 12px; max-height: 64vh; overflow: auto; }
 .gl-card { border: 1px solid var(--rule); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; background: #fff; }
+/* Spec 055: 设置 › 内置插件 / Agent 预设 (DSH reference 2026-11). */
+.gl-settings-title { font-family: var(--serif); font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+.gl-builtin-search { border-radius: 10px; padding: 7px 12px; }
+.gl-builtin-group { margin-top: 16px; }
+.gl-builtin-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gl-builtin-group-head > .gl-link-button { color: var(--ink); display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.gl-builtin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.gl-builtin-card { border: 1px solid var(--rule); border-radius: 12px; padding: 12px 16px; background: #fff; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.gl-builtin-card:hover, .gl-builtin-card.is-open { background: #f6f7f9; }
+.gl-builtin-head { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; color: var(--ink); }
+.gl-builtin-title { font-weight: 600; font-size: 14px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-builtin-badge { margin: 0; border-radius: 999px; }
+.gl-builtin-chevron { color: var(--muted); flex: none; transition: transform .15s; }
+.gl-builtin-card.is-open .gl-builtin-chevron { transform: rotate(180deg); }
+.gl-builtin-desc { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.gl-builtin-desc.is-clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gl-builtin-id { align-self: flex-start; background: #f1f3f6; border-radius: 6px; padding: 1px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-builtin-detail { border-top: 1px solid var(--rule); padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.gl-preset-section { font-size: 13px; color: var(--muted); margin: 4px 0 8px; }
+.gl-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.gl-preset-card { border: 1px solid var(--rule); border-radius: 14px; background: #fff; display: flex; flex-direction: column; cursor: pointer; min-width: 0; transition: border-color .15s, background .15s; }
+.gl-preset-card:hover { border-color: #c9ced8; }
+.gl-preset-card.is-selected { border-color: #b8bfcc; background: #f7f8fa; }
+.gl-preset-card.is-disabled { cursor: not-allowed; opacity: .65; }
+.gl-preset-head { display: flex; align-items: center; gap: 8px; padding: 14px 18px 6px; }
+.gl-preset-title { font-weight: 600; font-size: 15px; }
+.gl-preset-id { margin-left: auto; color: var(--muted); }
+.gl-preset-default { background: #1f2328; color: #fff; border-radius: 6px; font-size: 12px; padding: 1px 8px; }
+.gl-preset-tag { margin: 0; border-radius: 6px; color: var(--muted); }
+.gl-preset-desc { color: var(--ink-soft); font-size: 13px; line-height: 1.7; padding: 0 18px 12px; flex: 1; }
+.gl-preset-foot { display: flex; align-items: center; gap: 16px; border-top: 1px solid var(--rule); padding: 10px 18px; cursor: default; }
+.gl-preset-foot .gl-link-button { color: var(--muted); font-size: 13px; }
+.gl-preset-foot .gl-link-button:hover:not(:disabled) { color: var(--ink); }
+.gl-preset-foot .gl-link-button:disabled { cursor: not-allowed; opacity: .6; }
+.gl-preset-doc { margin-left: auto; display: inline-flex; }
+.gl-preset-create { width: 100%; border: 1px dashed #c9ced8; border-radius: 12px; background: none; padding: 14px; font-size: 14px; color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.gl-preset-create:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.gl-preset-create:disabled { cursor: not-allowed; color: var(--muted); }
 
 @keyframes gl-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

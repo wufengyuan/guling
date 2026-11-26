@@ -705,7 +705,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         {/* Spec 051: the apps' hidden probe frames (start page tiles, composer decorations), mounted once here. */}
         {apps.probes}
       <Modal open={route.view === 'settings'} title={zh.shell.settings} footer={null} width={880} onCancel={() => go({ view: 'chat' })} destroyOnHidden>
-        {spaceId !== undefined ? <SettingsPage spaceId={spaceId} me={me} /> : <Empty description={zh.noSpace} />}
+        {spaceId !== undefined ? <SettingsPage spaceId={spaceId} me={me} onAuthoring={openAuthoring} {...(canFactory ? { onFactory: () => switchView('factory') } : { factoryReason: '需要本空间的开发者或负责人角色' })} /> : <Empty description={zh.noSpace} />}
       </Modal>
       {creating ? (
         <NewSessionDialog

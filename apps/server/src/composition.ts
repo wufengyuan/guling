@@ -5,7 +5,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { executorModelRouting, KernelProfile, missingCapabilities, type KernelAdapter } from '@guling/kernel-port';
+import { executorModelRouting, KernelProfile, missingCapabilities, type CompositionPolicy, type KernelAdapter } from '@guling/kernel-port';
 import {
   ACCESS_POLICY,
   PluginAppService,
@@ -25,6 +25,7 @@ import {
   BreakGlassService,
   ConsoleService,
   ModelProviderService,
+  AgentSettingsService,
   isProviderBackend,
   type ProviderKeyStore,
   CredentialService,
@@ -111,6 +112,7 @@ import {
   PgAuditQueryStore,
   PgModelCatalogStore,
   PgModelProviderStore,
+  PgAgentSettingsStore,
   PgExecutorStore,
   PgSpaceConfigStore,
   PgAuditSink,
@@ -802,6 +804,16 @@ export function composeServices(
   };
   const sessionStore = new PgSessionStore(db, columns);
   const modelProviderStore = new PgModelProviderStore(db);
+  // Spec 055: 设置 › 内置插件 / Agent 预设 — the member's built-in row disables and default preset per space.
+  const agentSettings = new AgentSettingsService({
+    store: new PgAgentSettingsStore(db),
+    audit,
+    tx,
+    tenancy: { assertCanEnterSpace: (p, spaceId) => tenancy.assertCanEnterSpace(p, spaceId) },
+    adapterFor: async (tenantId, spaceId) => kernels.resolve(await kernelVersionFor(tenantId, spaceId), 'personal')?.adapter,
+    localTools: localToolsFor,
+    spacePresets: (p, spaceId) => presets.listSpacePresets(p, spaceId),
+  });
   const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, suite, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
   const sessions: SessionService = new SessionService({
     audit,
@@ -832,6 +844,8 @@ export function composeServices(
         const m = await modelProviderStore.defaultModel(tenantId, memberId);
         return m !== undefined && ids.includes(m) ? m : undefined;
       },
+      // Spec 055: the member's default space preset for a new session naming none.
+      memberDefaultPreset: (tenantId: string, memberId: string, spaceId: string) => agentSettings.defaultSpacePreset(tenantId, memberId, spaceId),
       ...(runtime.nonprod === undefined ? {} : { toolBusUrlNonprod: runtime.nonprod.toolBusUrl }),
       ...(runtime.presets?.trialSessionTtlHours !== undefined ? { trialSessionTtlHours: runtime.presets.trialSessionTtlHours } : {}),
       // Spec 039: interactive sessions on personal instances; none configured → 503 (the test runner keeps shared ones).
@@ -847,6 +861,8 @@ export function composeServices(
               turns: new PgTurnMarkers(db),
               plugins: pluginSet,
               localTools: localToolsFor,
+              // Spec 055: the member's built-in row disables (member-toggleable rows only) join memberDisabledRows.
+              builtinRows: (tenantId: string, memberId: string, spaceId: string, adapter: KernelAdapter, policy: CompositionPolicy) => agentSettings.disabledRowsFor(tenantId, memberId, spaceId, adapter, policy),
               kernelPermissions: { handle: (target, request, tools, signal) => kernelPermissions.handle(target, request, tools, signal) },
               // Spec 021 T024 (A5): the skill-read audit's name HMAC (tenant columns KEK, Transit HMAC).
               hmac: envelope.hmac,
@@ -1534,6 +1550,7 @@ export function composeServices(
       audit,
       console: consoleService,
       modelProviders,
+      agentSettings,
       ...(executors === undefined ? {} : { executors }),
       runtime: {
         pool,

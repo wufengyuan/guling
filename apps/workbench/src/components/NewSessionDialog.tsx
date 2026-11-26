@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, Collapse, Form, Modal, Radio, Select, Space, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { api, type PresetSummary, type Purpose, type Session } from '../api/client.ts';
+import { agentSettingsApi, agentSettingsKey } from '../api/agent-settings.ts';
 import { zh } from '../i18n/zh.ts';
 import { useCreateSession } from '../shell/useCreateSession.ts';
 
@@ -27,7 +28,11 @@ function ModelTags({ p }: { p: PresetSummary }) {
  */
 export function NewSessionDialog(props: { open: boolean; spaceId: string; defaultPurpose: Purpose; onCreated(s: Session): void; onCancel(): void }) {
   const [purpose, setPurpose] = useState<Purpose>(props.defaultPurpose);
-  const [preset, setPreset] = useState('default');
+  // Spec 055: the member's default preset (设置 › Agent 预设) is preselected; "默认" is then sent explicitly.
+  const settings = useQuery({ queryKey: agentSettingsKey(props.spaceId), queryFn: () => agentSettingsApi.get(props.spaceId), retry: false });
+  const memberDefault = settings.data?.defaultPreset.startsWith('preset:') === true ? settings.data.defaultPreset.slice('preset:'.length) : 'default';
+  const [chosen, setPreset] = useState<string>();
+  const preset = chosen ?? memberDefault;
   // Spec 042 2026-11-23 (P0-3): the create call may first apply plugin changes to the personal instance; progress shown.
   const creation = useCreateSession(props.spaceId);
   const presets = useQuery({ queryKey: ['space-presets', props.spaceId], queryFn: () => api.spacePresets(props.spaceId), retry: false });
@@ -38,7 +43,8 @@ export function NewSessionDialog(props: { open: boolean; spaceId: string; defaul
   const list = presets.data ?? [];
   const selected = list.find((p) => p.name === preset);
   const submit = async () => {
-    const s = await creation.create(purpose, { preset, pluginDraftIds: pluginIds });
+    // "默认" over a custom member default must be explicit; otherwise no preset (the server applies the member's default).
+    const s = await creation.create(purpose, { ...(preset === 'default' && memberDefault === 'default' ? {} : { preset }), pluginDraftIds: pluginIds });
     if (s !== undefined) props.onCreated(s);
   };
   const options = presets.isError

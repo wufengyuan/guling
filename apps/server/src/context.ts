@@ -78,6 +78,8 @@ export interface ServerDeps {
   console: ConsoleService;
   /** Spec 054: tenant model providers (设置 › 模型); absent → every provider route answers 503. */
   modelProviders?: import('@guling/core').ModelProviderService;
+  /** Spec 055: 设置 › 内置插件 / Agent 预设. */
+  agentSettings?: import('@guling/core').AgentSettingsService;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

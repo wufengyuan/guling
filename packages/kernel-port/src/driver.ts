@@ -191,6 +191,42 @@ export interface ProfilePreparation {
 
 export type ToolOrigin = { kind: 'builtin' } | { kind: 'mcp'; server: string } | { kind: 'other' };
 
+/** Spec 055 (设置 › 内置插件): one of the kernel's built-in rows, as the kernel's own package data describes it. */
+export interface BuiltinRowInfo {
+  id: string;
+  title: string;
+  description?: string;
+  /** Composed per session by the kernel's agent presets (the kernel's "会话插件" group); otherwise a global row. */
+  session: boolean;
+  /**
+   * A member may switch it off in the last layer of a personal composition (`memberDisabledRows`): only rows whose removal
+   * takes model capabilities away and never a security, provider or instruction row.
+   */
+  memberToggleable: boolean;
+}
+
+/** Spec 055 (设置 › Agent 预设): one of the kernel's own agent modes and how the platform can apply it. */
+export interface AgentModeInfo {
+  id: string;
+  title: string;
+  description: string;
+  order: number;
+  /**
+   * `composition`: applied by switching rows off in the personal composition (`disabledRows`, member-toggleable rows only);
+   * `authoring`: the authoring composition (an authoring session); `unsupported`: shown, never applied (`unsupportedReason`).
+   */
+  kind: 'composition' | 'authoring' | 'unsupported';
+  disabledRows: readonly string[];
+  unsupportedReason?: string;
+}
+
+export interface BuiltinCatalog {
+  rows: readonly BuiltinRowInfo[];
+  modes: readonly AgentModeInfo[];
+  /** The mode a member has before choosing one. */
+  defaultMode: string;
+}
+
 /** One kernel family/version. Registered only in composition roots (ADR-0004). */
 export interface KernelAdapter {
   readonly descriptor: KernelDescriptor;
@@ -222,6 +258,11 @@ export interface KernelAdapter {
    * registry (the sandbox's loopback relay). Present only when `capabilities.authoringComposition` is true.
    */
   authoringEnv?(registryUrl: string): Record<string, string>;
+  /**
+   * Spec 055: the kernel's built-in rows (display data and which ones a member may switch off) and agent modes. Present
+   * only with `personalComposition`; absent → the settings sections show nothing and members switch nothing off.
+   */
+  builtinCatalog?(): BuiltinCatalog;
   /** Wraps a running process's stdio into a driver; resolves after the protocol handshake. */
   connect(channel: StdioChannel, profile: KernelProfile): Promise<KernelDriver>;
 }

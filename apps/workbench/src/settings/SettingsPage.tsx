@@ -3,16 +3,18 @@
 // 内置插件 and Agent 预设. Instance status is in Chinese; the composition hash sits under "高级". The space switches are
 // read-only and derived from fields a member can read (docs review M3): local tools from the instance's capability
 // policy, member installs from `me/plugins.installScopes`.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Collapse, Descriptions, Empty, Popconfirm, Space, Tag, message } from 'antd';
 import { useState, type ReactNode } from 'react';
-import { ApiError, api, type Me } from '../api/client.ts';
+import { ApiError, type Me } from '../api/client.ts';
 import { market, type Instance } from '../api/market.ts';
 import { IconBot, IconCpu, IconSettings, IconSliders, IconUser } from '../components/icons.tsx';
 import { zh } from '../i18n/zh.ts';
 import { RestartControl, useMyInstances } from '../plugins/common.tsx';
 import { useMyPlugins } from '../plugins/PluginsPage.tsx';
 import { ModelProviders } from './ModelProviders.tsx';
+import { BuiltinPlugins } from './BuiltinPlugins.tsx';
+import { AgentPresets } from './AgentPresets.tsx';
 
 const S = zh.wb.settings;
 type Section = 'account' | 'general' | 'models' | 'builtin' | 'presets';
@@ -129,67 +131,8 @@ function Account({ me }: { me: Me | undefined }) {
   );
 }
 
-function Presets({ spaceId, models }: { spaceId: string; models: boolean }) {
-  const presets = useQuery({ queryKey: ['space-presets', spaceId], queryFn: () => api.spacePresets(spaceId), retry: false });
-  const list = (presets.data ?? []).filter((p) => p.name !== 'default' || models);
-  if (presets.isError) return <Alert type="warning" showIcon title={zh.preset.listUnavailable} />;
-  if (models) {
-    const seen = new Map<string, boolean>();
-    for (const p of presets.data ?? []) for (const m of [p.routes.orchestrator, ...(p.routes.executor ? [p.routes.executor] : [])]) seen.set(m.name, (seen.get(m.name) ?? false) || m.egress);
-    return (
-      <div data-testid="settings-models">
-        <div className="gl-meta" style={{ marginBottom: 8 }}>
-          {S.modelsHint}
-        </div>
-        {seen.size === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={S.noModels} /> : null}
-        {[...seen].map(([name, egress]) => (
-          <div key={name} className="gl-card" style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span>{name}</span>
-            <Tag color={egress ? 'orange' : 'green'}>{egress ? zh.preset.mayEgress : zh.preset.inDomain}</Tag>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  const published = list.filter((p) => p.name !== 'default');
-  return (
-    <div data-testid="settings-presets">
-      <div className="gl-meta" style={{ marginBottom: 8 }}>
-        {S.presetsHint}
-      </div>
-      {published.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={S.noPresets} /> : null}
-      {published.map((p) => (
-        <div key={p.name} className="gl-card">
-          <div style={{ fontWeight: 600 }}>{zh.preset.option(p.title, p.revision)}</div>
-          {p.description ? <div className="gl-meta">{p.description}</div> : null}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function Builtin({ spaceId }: { spaceId: string }) {
-  const instances = useMyInstances(spaceId);
-  const list = instances.data ?? [];
-  const policies = new Set(list.map((i) => i.capabilityPolicy).filter((p) => p !== undefined));
-  const localTools = policies.size === 0 ? undefined : !policies.has('personal-no-local-tools');
-  return (
-    <div data-testid="settings-builtin">
-      <div className="gl-meta" style={{ marginBottom: 8 }}>
-        {S.builtinHint}
-      </div>
-      <div className="gl-card">
-        <Descriptions size="small" column={1}>
-          <Descriptions.Item label={zh.localTools.label}>{onOff(localTools)}</Descriptions.Item>
-          <Descriptions.Item label={S.policy}>{[...policies].map((p) => S.policyLabel[p ?? 'baseline'] ?? p).join('、') || '—'}</Descriptions.Item>
-        </Descriptions>
-        <div className="gl-meta">{zh.localTools.scope}</div>
-      </div>
-    </div>
-  );
-}
-
-export function SettingsPage({ spaceId, me, initial = 'general' }: { spaceId: string; me?: Me; initial?: Section }) {
+/** Spec 055: `onAuthoring` opens an authoring session (创造模式); `onFactory` the preset drafts (absent: `factoryReason`). */
+export function SettingsPage({ spaceId, me, initial = 'general', onAuthoring, onFactory, factoryReason }: { spaceId: string; me?: Me; initial?: Section; onAuthoring?: (sessionId: string) => void; onFactory?: () => void; factoryReason?: string }) {
   const [section, setSection] = useState<Section>(initial);
   const sections: Section[] = ['account', 'general', 'models', 'builtin', 'presets'];
   return (
@@ -206,8 +149,8 @@ export function SettingsPage({ spaceId, me, initial = 'general' }: { spaceId: st
         {section === 'account' ? <Account me={me} /> : null}
         {section === 'general' ? <General spaceId={spaceId} /> : null}
         {section === 'models' ? <ModelProviders spaceId={spaceId} /> : null}
-        {section === 'builtin' ? <Builtin spaceId={spaceId} /> : null}
-        {section === 'presets' ? <Presets spaceId={spaceId} models={false} /> : null}
+        {section === 'builtin' ? <BuiltinPlugins spaceId={spaceId} /> : null}
+        {section === 'presets' ? <AgentPresets spaceId={spaceId} {...(onAuthoring ? { onAuthoring } : {})} {...(onFactory ? { onFactory } : {})} {...(factoryReason ? { factoryReason } : {})} /> : null}
       </div>
     </div>
   );

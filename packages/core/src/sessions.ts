@@ -1,5 +1,5 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
-import type { HarnessEvent, InstallTarget, KernelDriver, KernelPermissionRequest, KernelProfile, PromptImage, ToolMount } from '@guling/kernel-port';
+import type { CompositionPolicy, HarnessEvent, InstallTarget, KernelAdapter, KernelDriver, KernelPermissionRequest, KernelProfile, PromptImage, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
@@ -38,6 +38,11 @@ export interface PersonalSessionConfig {
   /** Spec 040: the effective plugin set (production default: none), the space's "本地工具" switch, the permission service. */
   plugins?: EffectivePluginSetSource;
   localTools?(tenantId: string, spaceId: string): Promise<boolean>;
+  /**
+   * Spec 055: the member's built-in row disables in effect for the space (their own and their default mode's; member-
+   * toggleable rows the policy keeps on only). Joined into `memberDisabledRows`; a read failure throws (no start).
+   */
+  builtinRows?(tenantId: string, memberId: string, spaceId: string, adapter: KernelAdapter, policy: CompositionPolicy): Promise<string[]>;
   /** `KernelPermissionService` (kernel-permissions.ts), structurally: no import cycle through approvals. */
   kernelPermissions?: {
     handle(target: { tenantId: string; sessionId: string; spaceId: string; memberId: string; instanceClass: 'personal' | 'authoring'; turnDeadline?: Date; workspaceRoot?: string }, request: KernelPermissionRequest, tools: KernelPermissionTools, signal: AbortSignal): Promise<'allow-once' | 'reject'>;
@@ -311,6 +316,8 @@ export interface SessionConfig {
    * session without a preset orchestrator uses it when the kernel takes a per-session model.
    */
   memberDefaultModel?(tenantId: string, memberId: string, ids: readonly string[]): Promise<string | undefined>;
+  /** Spec 055: the published space preset the member chose as default (a new session naming no preset or draft uses it). */
+  memberDefaultPreset?(tenantId: string, memberId: string, spaceId: string): Promise<string | undefined>;
 }
 
 const PURPOSES: Purpose[] = ['clinical', 'qc_audit', 'research'];
@@ -763,10 +770,24 @@ export class SessionService {
     if (pluginTrial && input.preset !== undefined && input.preset !== 'default') throw new DomainError('invalid', '草稿插件只能与默认或草稿 preset 一起试跑');
     await this.tenancy.assertCanEnterSpace(p, input.spaceId);
     await this.cryptoGate?.(p.tenantId);
+    // Spec 055: no preset and no draft named — the member's default space preset, resolved once; when it no longer resolves
+    // (retired, unavailable, blocked) the session starts with the plain default and the fallback is logged.
+    let defaultPlan: { plan: PresetSessionPlan | undefined } | undefined;
+    if (input.preset === undefined && input.presetDraftId === undefined && !pluginTrial && this.presets !== undefined && this.config.memberDefaultPreset !== undefined) {
+      const chosen = await this.config.memberDefaultPreset(p.tenantId, p.memberId, input.spaceId).catch(() => undefined);
+      if (chosen !== undefined) {
+        try {
+          defaultPlan = { plan: await this.presets.resolveForSession(p, input.spaceId, { preset: chosen }) };
+          input = { ...input, preset: chosen };
+        } catch {
+          this.log({ level: 'info', event: 'preset.default-fallback', tenantId: p.tenantId, spaceId: input.spaceId });
+        }
+      }
+    }
     if (input.presetDraftId !== undefined && this.presets === undefined) throw new DomainError('not-found', 'preset 不存在', { publicCode: 'preset-not-found' });
     if (pluginTrial && this.plugins === undefined) throw new DomainError('unavailable', '插件功能暂不可用', { publicCode: 'plugins-unavailable' });
     // Spec 036 AC11 / AC6: a published preset binds its current revision, a draft its content (author only, trial pool).
-    const plan: PresetSessionPlan | undefined = this.presets === undefined ? undefined : await this.presets.resolveForSession(p, input.spaceId, input);
+    const plan: PresetSessionPlan | undefined = defaultPlan !== undefined ? defaultPlan.plan : this.presets === undefined ? undefined : await this.presets.resolveForSession(p, input.spaceId, input);
     // Spec 038 design 6: the author's checked drafts, each loaded on its own trial runner (author only).
     const pluginDrafts: PluginDraftBinding[] | null = pluginTrial ? await this.plugins!.resolveTrial(p, input.spaceId, input.pluginDraftIds!) : null;
     const trial = plan?.kind === 'draft' || pluginDrafts !== null;
@@ -1052,6 +1073,11 @@ export class SessionService {
       const stored = await cfg.plugins.rowDisables(tenantId, memberId);
       const base = new Set(adapter.profilePreparation.baseRows(capabilityPolicy).map((r) => r.id));
       rows = memberDisabledRows(plugins, stored, kernelVersion, capabilityPolicy, base);
+    }
+    // Spec 055: the member's built-in row disables (member-toggleable base rows only; the dialect refuses any other).
+    if (cfg.builtinRows !== undefined && adapter !== undefined && capabilityPolicy !== 'baseline') {
+      const builtin = await cfg.builtinRows(tenantId, memberId, spaceId, adapter, capabilityPolicy);
+      if (builtin.length > 0) rows = { rows: [...new Set([...rows.rows, ...builtin])].toSorted(), rowArchive: rows.rowArchive };
     }
     // Spec 044 (kernel L1): every data plugin's data rows are disabled in the last layer (mounted or not).
     const dataRows = capabilityPolicy === 'baseline' ? [] : dataDisabledRowsOf(compositionArchivesOf(plugins));

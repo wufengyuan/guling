@@ -137,6 +137,18 @@ describe(`DSH ${VERSION} 工具调用事件与来源（规格 042 AC6、AC8）`,
     }
   });
 
+  it('REQ-PLG-003 成员停用内置工具行（规格 055）与极简模式后，这些行的工具消失、其余仍在', async () => {
+    const minimal = adapter.builtinCatalog().modes.find((m) => m.id === 'minimal')!.disabledRows;
+    const i = await instance('builtin-disable', 'personal', [...new Set(['tool-bash', ...minimal])].toSorted(), false);
+    try {
+      const tools = toolsOf(await i.say('[[say:@tools]]'));
+      for (const gone of ['bash', 'skill', 'subagent', 'grep', 'glob', 'workflow', 'todo_write']) expect(tools, gone).not.toContain(gone);
+      for (const kept of ['read', 'write', 'edit']) expect(tools, kept).toContain(kept);
+    } finally {
+      await i.driver.shutdown();
+    }
+  });
+
   it('REQ-CH-008 无插件时模型可见的工具恰为方言登记的内核自带工具（E4，三种组合策略；创作组合另加 authoring）', async () => {
     const t = dialect.tools;
     const policies: CompositionPolicy[] = ['baseline', 'personal', 'personal-no-local-tools', ...(dialect.capabilities.authoringComposition ? (['authoring'] as const) : [])];

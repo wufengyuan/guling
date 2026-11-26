@@ -9,6 +9,7 @@ import { zh } from '../i18n/zh.ts';
 
 const T = zh.wb.plugins;
 
+/** Spec 055: no `preset` → the server applies the member's default preset; `'default'` → explicitly the plain default. */
 export type CreateOptions = { preset?: string; pluginDraftIds?: string[] };
 
 /** The progress line for a create call from the polled instances of (space, purpose). */
@@ -35,7 +36,7 @@ export function useCreateSession(spaceId: string) {
     const before = pick(await market.myInstances().catch(() => undefined), spaceId, purpose);
     setBusy({ purpose, before });
     try {
-      const s = await api.createSession(spaceId, purpose, { ...(options.preset === undefined || options.preset === 'default' ? {} : { preset: options.preset }), ...((options.pluginDraftIds ?? []).length > 0 ? { pluginDraftIds: options.pluginDraftIds } : {}) });
+      const s = await api.createSession(spaceId, purpose, { ...(options.preset === undefined ? {} : { preset: options.preset }), ...((options.pluginDraftIds ?? []).length > 0 ? { pluginDraftIds: options.pluginDraftIds } : {}) });
       void qc.invalidateQueries({ queryKey: ['sessions'] });
       void qc.invalidateQueries({ queryKey: ['my-plugins'] });
       void qc.invalidateQueries({ queryKey: ['my-instances'] });

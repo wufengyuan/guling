@@ -40,6 +40,7 @@
     "secrets:peer-keys": "node tools/stack/src/secrets-cli.ts peer-keys",
     "kernel:check": "node tools/kernel-upgrade-check/src/cli.ts",
     "kernel:base-rows": "node tools/kernel-upgrade-check/src/base-rows.ts",
+    "kernel:builtin-meta": "node tools/kernel-upgrade-check/src/builtin-meta.ts",
     "kernel:watch": "node tools/kernel-upgrade-check/src/watch.ts",
     "db:migrate": "node packages/db/src/cli.ts",
     "db:docs": "node packages/db/src/docs-cli.ts",

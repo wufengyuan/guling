@@ -6,6 +6,7 @@
 // built-in tool names, the MCP row shape and the authoring composition with rc.2's own Creator skill.
 import type { DshDialect } from './types.ts';
 import { BASE_ROW_PACKAGES_V0_2_2_RC2, BASE_ROW_SHAPES_V0_2_2_RC2, BASE_ROWS_V0_2_2_RC2, KERNEL_TREE_PACKAGES_V0_2_2_RC2, ROW_KEYS_V0_2_2_RC2 } from './base-rows-v0_2_2_rc2.ts';
+import { BUILTIN_ROW_META_V0_2_2_RC2, PRESET_ROSTERS_V0_2_2_RC2 } from './builtin-meta-v0_2_2_rc2.ts';
 import { authoringLayerFor, KERNEL_SCOPE, LAYER_OWNED_CONFIG_ROWS, personalLayerFor, v0_2_2 } from './v0_2_2.ts';
 
 const NEW_DISABLED_ROWS = ['agent-team', 'tool-agent-team'] as const;
@@ -64,4 +65,7 @@ export const v0_2_2_rc2: DshDialect = {
     layer: authoringLayerFor(PERSONAL_ROWS, v0_2_2.personalDisabledRows, BASE_ROWS_V0_2_2_RC2),
   },
   tools: { ...v0_2_2.tools, builtinNames: BUILTIN_TOOL_NAMES_V0_2_2_RC2 },
+  // Spec 055: rc.2's own titles and rosters; the member-toggleable rows and the mode mapping are rc.1's (Team-mode rows are
+  // not offered: ACP cannot enable Team mode).
+  builtins: { ...v0_2_2.builtins, rowMeta: BUILTIN_ROW_META_V0_2_2_RC2, presetRosters: PRESET_ROSTERS_V0_2_2_RC2 },
 };

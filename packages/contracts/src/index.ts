@@ -18,5 +18,6 @@ export type { components as DataPluginRunnerComponents, paths as DataPluginRunne
 export type { components as AdminConsoleComponents, operations as AdminConsoleOperations, paths as AdminConsolePaths } from './generated/admin-console.ts';
 export type { components as PluginAppsComponents } from './generated/plugin-apps.ts';
 export type { components as ModelProvidersComponents } from './generated/model-providers.ts';
+export type { components as AgentSettingsComponents } from './generated/agent-settings.ts';
 // Spec 045 design 2.7: the hand-written permission expectation table (not generated).
 export { MATRIX_ROLES, MATRIX_ROLE_LABELS, PERMISSION_MATRIX, type MatrixCell, type MatrixRole, type PermissionRow } from './permission-matrix.ts';

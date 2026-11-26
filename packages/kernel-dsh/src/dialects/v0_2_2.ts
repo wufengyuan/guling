@@ -1,6 +1,7 @@
 import { KernelError, MAX_BUILD_PACKAGES, type HarnessEvent, type InstallTarget, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
 import { parseDumpConfig } from '../dump-config.ts';
 import { BASE_ROW_PACKAGES_V0_2_2, BASE_ROW_SHAPES_V0_2_2, BASE_ROWS_V0_2_2, KERNEL_TREE_PACKAGES_V0_2_2, ROW_KEYS_V0_2_2 } from './base-rows-v0_2_2.ts';
+import { BUILTIN_ROW_META_V0_2_2, PRESET_ROSTERS_V0_2_2 } from './builtin-meta-v0_2_2.ts';
 import { displayText, redact, redactText } from '../redact.ts';
 import type { DshDialect, LayerEntry, PatchEntry, RawNotification } from './types.ts';
 
@@ -172,6 +173,41 @@ const PERSONAL_DISABLED_ROWS = [
   'tool-plugin-manager',
 ] as const;
 
+// ── Spec 055: 设置 › 内置插件 / Agent 预设 ─────────────────────────────────────────────────────────────────────────────
+/**
+ * Base rows a member may switch off in a personal composition: the model-facing tool rows only (their removal takes
+ * capabilities away). Never instruction, provider, permission, approval, sandbox, storage or ACP rows.
+ */
+export const MEMBER_TOGGLEABLE_ROWS = [...LOCAL_TOOL_ROWS, 'skill-filesystem', 'tool-skill', 'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-goal', 'tool-todo'] as const;
+/**
+ * DSH's agent presets are web-app compositions (`dsh-web-app/presets/*.patch.yml`); the ACP app Guling runs has no preset
+ * registry and `session/new` offers only the `model` option, so no preset can be chosen over ACP. Guling maps them: the
+ * standard preset is the personal composition as it is; the minimal one switches the rows outside its roster off (an
+ * approximation: DSH's minimal uses a persistent shell and only `read_image` of the file tools; Guling keeps `bash` and the
+ * file tool row whole); the Creator preset is the authoring composition (spec 043). PTC needs `tool-executor-ptc`, which is
+ * not verified in a personal instance: shown, not applied. Names and descriptions as DSH's own zh strings
+ * (`dsh-client-ui-agent-preset` locales).
+ */
+export const AGENT_MODES: DshDialect['builtins']['modes'] = [
+  { id: 'standard', title: '标准模式', description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。', kind: 'composition', disabledRows: [] },
+  {
+    id: 'ptc',
+    title: 'PTC 模式',
+    description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+    kind: 'unsupported',
+    disabledRows: [],
+    unsupportedReason: '古灵个人实例尚未验证 PTC 执行器，暂不可用；需要批量处理时可在标准模式中使用工作流工具。',
+  },
+  {
+    id: 'minimal',
+    title: '极简模式',
+    description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+    kind: 'composition',
+    disabledRows: ['tool-fs-search', 'tool-jobs', 'tool-working-directory', 'tool-workflow', 'workflow-ptc', 'ptc-runtime', 'skill-filesystem', 'tool-skill', 'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-goal', 'tool-todo'],
+  },
+  { id: 'cordis', title: '创造模式', description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。', kind: 'authoring', disabledRows: [] },
+];
+
 // ── Authoring composition (spec 043 AC3; T001 E1–E4) ──────────────────────────────────────────────────────────────
 /** The plugin-management row the authoring composition enables explicitly (PX-E7: "not disabled" alone is not enough). */
 const PLUGIN_MANAGER_ROW = 'tool-plugin-manager';
@@ -254,11 +290,13 @@ export const PLUGIN_CONNECTION_ROW = { id: 'guling-plugin-connection', name: `fi
 const pluginWebServer = (): LayerEntry => ({ insert: [{ ...PLUGIN_WEBSERVER_ROW, config: { ...PLUGIN_WEBSERVER_ROW.config } }, { ...PLUGIN_CONNECTION_ROW }] });
 
 /** The personal layer for a row set (shared by later dialects that add rows). */
-export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[], baseRows: Readonly<Record<string, readonly { id: string }[]>>) {
+export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[], baseRows: Readonly<Record<string, readonly { id: string }[]>>, memberToggleable: readonly string[] = MEMBER_TOGGLEABLE_ROWS) {
   const base = new Set(Object.values(baseRows).flatMap((list) => list.map((r) => r.id)));
+  const toggleable = new Set(memberToggleable);
   return (profile: KernelProfile, composition: InstanceComposition): LayerEntry[] => {
-    // Spec 042 (security review M5): a member may only disable a plugin's own rows, never a base row.
-    const bad = composition.memberDisabledRows.filter((id) => base.has(id));
+    // Spec 042 (security review M5): a member may only disable a plugin's own rows, never a base row — except, spec 055,
+    // the model-facing tool rows the dialect lists as member-toggleable (switching them off only takes capabilities away).
+    const bad = composition.memberDisabledRows.filter((id) => base.has(id) && !toggleable.has(id));
     if (bad.length > 0) throw new KernelError('invalid-profile', `member-disabled rows include base rows: ${bad.join(', ')}`);
     // Spec 044 (kernel L1): the data plugins' data MCP rows, disabled in this last layer by the same mechanism.
     const data = composition.dataDisabledRows ?? [];
@@ -505,6 +543,7 @@ export const v0_2_2: DshDialect = {
     slashSkillInvocation: 'kernel-expands',
   },
   normalizeEvent: normalize,
+  builtins: { rowMeta: BUILTIN_ROW_META_V0_2_2, presetRosters: PRESET_ROSTERS_V0_2_2, memberToggleableRows: MEMBER_TOGGLEABLE_ROWS, modes: AGENT_MODES, defaultMode: 'standard' },
 };
 
 /** Row list parser for this dialect's `--dump-config` output. */

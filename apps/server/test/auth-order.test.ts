@@ -34,7 +34,7 @@ async function unauthenticatedSet(app: FastifyInstance, doc: 'internal' | 'serve
   const routes = routesOf(app);
   // The parsed tree is complete: every documented operation, plus /healthz on the public listener (spec 043: the public
   // listener also serves authoring.yaml).
-  expect(routes.filter((r) => r.method !== 'HEAD')).toHaveLength(operations(loadOpenApi(doc)).length + (doc === 'internal' ? 1 + operations(loadOpenApi('authoring')).length + operations(loadOpenApi('data-gateway')).length + operations(loadOpenApi('admin-console')).length + operations(loadOpenApi('plugin-apps')).length + operations(loadOpenApi('model-providers')).length : 0));
+  expect(routes.filter((r) => r.method !== 'HEAD')).toHaveLength(operations(loadOpenApi(doc)).length + (doc === 'internal' ? 1 + operations(loadOpenApi('authoring')).length + operations(loadOpenApi('data-gateway')).length + operations(loadOpenApi('admin-console')).length + operations(loadOpenApi('plugin-apps')).length + operations(loadOpenApi('model-providers')).length + operations(loadOpenApi('agent-settings')).length : 0));
   const open: string[] = [];
   const statuses = new Map<string, number>();
   for (const r of routes) {

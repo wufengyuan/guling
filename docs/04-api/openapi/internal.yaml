@@ -478,7 +478,7 @@ paths:
       tags: [sessions]
       description: |
         在当前空间新建会话；按空间配置路由到内核实例。运行时不可用时返回 503。
-        preset（规格 036 AC11 / AC6）：`preset` 为已发布 preset 名称（缺省或 `default` 为默认），`presetDraftId` 为本人草稿（试跑会话，只在试跑池实例上，写操作不执行），
+        preset（规格 036 AC11 / AC6）：`preset` 为已发布 preset 名称（`default` 为默认；缺省时用成员在设置 › Agent 预设中选的本空间 preset，已不可用则为默认，规格 055），`presetDraftId` 为本人草稿（试跑会话，只在试跑池实例上，写操作不执行），
         二者同时出现 400。已发布 preset：不存在 409 `preset-not-found`、已停用 409 `preset-retired`、模型已不合格 409 `preset-route-unavailable`、
         内核不支持按会话模型 409 `preset-route-unsupported`、内核未声明指令预算 409 `preset-instructions-unsupported`、链上说明合计超过预算减余量
         409 `preset-instructions-over-budget`、说明在渲染时未通过检查 409 `preset-content-blocked`。草稿：不是本人在该空间的草稿或已不持有作者角色 404

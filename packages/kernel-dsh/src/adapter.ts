@@ -1,4 +1,4 @@
-import { authoringPrerequisitesMissing, KernelError, type InstallTarget, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
+import { authoringPrerequisitesMissing, KernelError, type AgentModeInfo, type BuiltinCatalog, type BuiltinRowInfo, type InstallTarget, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
 import { parseMcpServers, restrictedRows, type RowPackageRule } from './dump-config.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
@@ -86,6 +86,20 @@ export class DshAdapter implements KernelAdapter {
       kernelScopePackage: (name) => prep.pluginRowPackages.kernelScope.test(name),
       ...(dialect.authoring === undefined ? {} : { mandatoryDisabledRow: (id: string) => dialect.authoring!.mandatoryDisabledRowPatterns.some((p) => p.test(id)) }),
     };
+  }
+
+  /** Spec 055: built-in rows (all policies' base rows, with the kernel's own titles) and agent modes; display and toggles. */
+  builtinCatalog(): BuiltinCatalog {
+    const b = this.dialect.builtins;
+    const ids = new Set(Object.values(this.dialect.profilePreparation.baseRows).flatMap((list) => (list ?? []).map((r) => r.id)));
+    const session = new Set(Object.values(b.presetRosters).flatMap((r) => r.rows));
+    const toggleable = new Set(b.memberToggleableRows);
+    const rows: BuiltinRowInfo[] = [...ids].map((id) => {
+      const m = b.rowMeta[id];
+      return { id, title: m?.title ?? id, ...(m?.description === undefined ? {} : { description: m.description }), session: session.has(id), memberToggleable: toggleable.has(id) };
+    });
+    const modes: AgentModeInfo[] = b.modes.map((m) => ({ ...m, disabledRows: [...m.disabledRows], order: b.presetRosters[m.id]?.order ?? 99 })).toSorted((x, y) => x.order - y.order);
+    return { rows, modes, defaultMode: b.defaultMode };
   }
 
   mountedToolName(mount: string, tool: string): string {

@@ -11,6 +11,7 @@ export { PgHandleKeyRegistry, PgHandleStore } from './entity-handles.ts';
 export { PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource } from './handle-reveal.ts';
 export { PgModelInstanceAuth, PgModelRouteSource, PgTurnWindow, PgUsageSink } from './model-gateway.ts';
 export { PgModelProviderStore } from './model-providers.ts';
+export { PgAgentSettingsStore } from './agent-settings.ts';
 export { PgSsoMemberStore, PgTenantDirectory } from './sso.ts';
 export { PgAccessDirectory, PgBreakGlassStore, PgBreakGlassSweepSource, PgGrantSweepSource, PgSpaceGrantStore } from './access.ts';
 export { MICROS, PAYLOAD_COLUMN_SQL, plaintextPayloadColumnExists, PgArchiveTenants, PgAuditRangeReader, PgCheckpointStore, PgDekLedger, PgRetentionStore, PgSessionEventSource, PgTenantLock, readAcks } from './archive.ts';

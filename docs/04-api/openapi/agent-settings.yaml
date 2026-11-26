@@ -1,0 +1,167 @@
+openapi: 3.1.0
+info:
+  title: 古灵内置插件与 Agent 预设接口（设置 › 内置插件 / Agent 预设）
+  version: 0.1.0
+  description: |
+    规格 055（原型期）。DSH 式的"设置 › 内置插件"与"设置 › Agent 预设"：成员查看自己在某空间的个人实例组合下的内置插件（标题与描述
+    取自内核自己的包数据）与各行状态，停用或重新启用方言登记的可停用工具行，选择新任务的默认预设。认证、错误结构与中文消息同
+    `internal.yaml`（HttpOnly Cookie `guling_session`；错误统一为 `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **生效**：停用的行与默认预设停用的行并入个人组合的 `memberDisabledRows`，实例空闲时以新组合重启。平台已停用的行（策略的基础行
+    就是停用的，或空间关闭了本地工具）不能在这里开启；不在可停用名单中的行（说明、模型、权限、审批、沙箱等）不能停用。
+    预设只按古灵自己的组合生效：ACP 不提供按会话选择内核预设。
+
+    错误码：400 `invalid`、`preset-not-selectable`；401 未登录；403 `forbidden`；404 `not-found`；409 `row-platform-disabled`、
+    `row-not-toggleable`；503 `agent-settings-unavailable`、`audit-unavailable`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: agent-settings
+    description: 内置插件与 Agent 预设（规格 055）
+paths:
+  /api/me/agent-settings:
+    get:
+      operationId: getMyAgentSettings
+      x-req: [REQ-SES-010]
+      x-authz: []
+      tags: [agent-settings]
+      summary: 我在该空间的内置插件与预设
+      description: 调用者须能进入该空间。`policy` 为空表示该空间的内核没有个人组合（列表为空）。
+      parameters:
+        - name: spaceId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 内置插件、预设与本人的选择
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSettings' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/me/agent-settings/rows/{rowId}:
+    put:
+      operationId: setMyBuiltinRow
+      x-req: [REQ-PLG-003, REQ-SES-010]
+      x-authz: []
+      tags: [agent-settings]
+      summary: 停用或重新启用一个内置插件行
+      description: 只对方言登记的可停用行；平台已停用的行 409 `row-platform-disabled`，固定行 409 `row-not-toggleable`。审计写入失败即拒绝。
+      parameters:
+        - name: rowId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [spaceId, enabled]
+              properties:
+                spaceId: { type: string, format: uuid }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: 已保存（重启后生效）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSettings' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/me/agent-settings/default-preset:
+    put:
+      operationId: setMyDefaultPreset
+      x-req: [REQ-SES-010, REQ-FAC-001]
+      x-authz: []
+      tags: [agent-settings]
+      summary: 选择新任务的默认预设
+      description: |
+        `standard` / `minimal`（内核预设，按组合生效）或 `preset:<名称>`（本空间已发布且可用的古灵 preset）。创造模式与不支持的预设
+        不能设为默认（400 `preset-not-selectable`）。审计写入失败即拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [spaceId, preset]
+              properties:
+                spaceId: { type: string, format: uuid }
+                preset: { $ref: '#/components/schemas/DefaultPreset' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSettings' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    DefaultPreset: { type: string, pattern: '^(standard|minimal|preset:[a-z0-9][a-z0-9_-]{0,47})$' }
+    BuiltinRow:
+      type: object
+      additionalProperties: false
+      required: [id, title, session, state, toggleable]
+      properties:
+        id: { type: string, maxLength: 128 }
+        title: { type: string, maxLength: 400 }
+        description: { type: string, maxLength: 400 }
+        session: { type: boolean, description: 由内核预设按会话组成（"会话插件"分组） }
+        state: { type: string, enum: [enabled, conditional, platform-disabled, member-disabled, preset-disabled] }
+        toggleable: { type: boolean }
+        lockedReason: { type: string, enum: [platform, local-tools-off, fixed], description: 不能切换的原因 }
+    AgentMode:
+      type: object
+      additionalProperties: false
+      required: [id, title, description, kind, disabledRows]
+      properties:
+        id: { type: string, maxLength: 32 }
+        title: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 400 }
+        kind: { type: string, enum: [composition, authoring, unsupported] }
+        disabledRows: { type: array, maxItems: 64, items: { type: string, maxLength: 128 }, description: 按组合生效的预设停用的内置行 }
+        unsupportedReason: { type: string, maxLength: 400 }
+    AgentSettings:
+      type: object
+      additionalProperties: false
+      required: [policy, defaultPreset, modes, rows]
+      properties:
+        policy:
+          oneOf:
+            - { type: string, enum: [personal, personal-no-local-tools] }
+            - { type: 'null' }
+        defaultPreset: { type: string, maxLength: 64 }
+        modes: { type: array, items: { $ref: '#/components/schemas/AgentMode' } }
+        rows: { type: array, items: { $ref: '#/components/schemas/BuiltinRow' } }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
