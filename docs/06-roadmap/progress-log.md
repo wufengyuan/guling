@@ -2,6 +2,13 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-26 · 原型期：输入框图片（规格 052）
+
+- **结论**：工作台输入框（会话内与新会话页）可 Cmd/Ctrl+V 粘贴截图、拖入图片、"+"→添加图片；缩略图可 × 移除；随消息发给模型，已发送消息与历史中显示图片。PNG / JPEG / WebP / GIF，每张 ≤ 5 MB，每条 ≤ 5 张。
+- **链路**：server 核对后以会话列密钥加密存入 `session_images`（迁移 0049，L3，RLS），事件只带元数据；内核端口新增能力 `promptImages` 与 `driver.prompt(…, images)`；DSH 0.2.2 rc.1 / rc.2 的 ACP 在默认模型声明 `input` 含 `image` 时接受 image 块（契约 prompt-images：假内核与真实 DSH 均通过）；哪些模型收图由后端清单 `imageInput` 决定（`claude-gate`）。
+- **出域规则（安全审查一次）**：域内后端图片始终放行；出域只在 `GULING_EGRESS_IMAGES` 允许时放行，且该开关只在 compose-dev 可开（生产设 allow 拒绝启动，审查 M1）；规则 / 复核 / 别名只看去图后的请求；审计只记张数与大小。L1–L3 已改，L4（明文 sha256）记待办。
+- **阻塞**：`pnpm remote:redeploy` 被权限拒绝，未能部署到测试服务器，测试服务器上的 Playwright 验证（粘贴截图问 Claude、创作"按这个截图做一个插件"）待部署后运行 `node .tmp/p052/verify-images.mjs ask|plugin`；`pnpm db:docs` 需 Docker，数据字典待重新生成。
+
 ## 2026-11-26 · 原型期：DSH 插件原样运行的缺口补齐（规格 051 修订）与用户的两个 npm 插件
 
 - **结论**：用户发布在 npm 上的 `dsh-medical-pipeline@0.1.3`、`dsh-chronic-care-pipeline@0.2.1` 原样入库、装到 demo-hospital 全租户，本地栈中 doctor 与 admin 均跑通（流水线示例数据 8 阶段、五个结果标签、输出文件下载；慢病闭环跑到医生审核、全部通过后进入第 2 周期）。
