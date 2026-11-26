@@ -2,10 +2,11 @@
 // purpose pickers above a large composer. Sending creates the session (applying pending plugin changes first, with the
 // progress shown) and sends the first message. "更多选项…" opens the full dialog (agent preset, draft plugins).
 import { Sender } from '@ant-design/x';
-import { Alert, Button, Select, Tag } from 'antd';
-import { useState } from 'react';
+import { Alert, Button, Select, Tag, message } from 'antd';
+import { useState, type ClipboardEvent, type DragEvent } from 'react';
 import { ApiError, api, type Me, type Purpose, type Session } from '../api/client.ts';
 import { IconLogo } from '../components/icons.tsx';
+import { ImageChips, imageFilesOf, usePendingImages } from '../components/ComposerImages.tsx';
 import { formatUntil } from '../components/time.ts';
 import { zh } from '../i18n/zh.ts';
 import { useCreateSession } from './useCreateSession.ts';
@@ -16,14 +17,29 @@ export function Landing(props: { me: Me; spaceId: string; now: number; onSpace(i
   const [text, setText] = useState('');
   const [sendError, setSendError] = useState<string>();
   const creation = useCreateSession(props.spaceId);
+  // Spec 052: pasted or dropped images go with the first message.
+  const pending = usePendingImages();
+  const addImages = (files: readonly File[]) => {
+    if (files.length === 0) return false;
+    const problems = pending.add(files);
+    if (problems.length > 0) void message.warning(problems.join('；'));
+    return true;
+  };
+  const onPaste = (e: ClipboardEvent) => {
+    if (addImages(imageFilesOf(e.clipboardData))) e.preventDefault();
+  };
+  const onDrop = (e: DragEvent) => {
+    if (addImages(imageFilesOf(e.dataTransfer))) e.preventDefault();
+  };
   const submit = async (value: string) => {
-    if (value.trim() === '' || creation.busy) return;
+    if ((value.trim() === '' && pending.images.length === 0) || creation.busy) return;
     setSendError(undefined);
     const s = await creation.create(purpose);
     if (s === undefined) return;
     try {
-      await api.send(s.id, value);
+      await api.send(s.id, value, await pending.payload());
       setText('');
+      pending.clear();
     } catch (e) {
       setSendError(e instanceof ApiError ? e.message : String(e));
     }
@@ -67,7 +83,17 @@ export function Landing(props: { me: Me; spaceId: string; now: number; onSpace(i
             {zh.shell.landingOptions}
           </Button>
         </div>
-        <Sender value={text} onChange={(v) => setText(v)} onSubmit={(v) => void submit(v)} loading={creation.busy} placeholder={zh.shell.landingPlaceholder} autoSize={{ minRows: 3, maxRows: 8 }} />
+        <div onPasteCapture={onPaste} onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()} onDrop={onDrop}>
+          <Sender
+            value={text}
+            onChange={(v) => setText(v)}
+            onSubmit={(v) => void submit(v)}
+            loading={creation.busy}
+            placeholder={zh.shell.landingPlaceholder}
+            autoSize={{ minRows: 3, maxRows: 8 }}
+            header={pending.images.length > 0 ? <ImageChips images={pending.images} onRemove={pending.remove} /> : undefined}
+          />
+        </div>
         {creation.progress !== undefined ? <Alert style={{ marginTop: 12 }} type="info" showIcon title={creation.progress} data-testid="create-progress" /> : null}
         {creation.error !== undefined ? <Alert style={{ marginTop: 12 }} type="error" showIcon title={creation.error} /> : null}
         {sendError !== undefined ? <Alert style={{ marginTop: 12 }} type="error" showIcon title={sendError} /> : null}

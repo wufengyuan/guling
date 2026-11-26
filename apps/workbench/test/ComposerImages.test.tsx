@@ -3,9 +3,10 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Conversation } from '../src/components/Conversation.tsx';
+import { Landing } from '../src/shell/Landing.tsx';
 import { MAX_IMAGE_BYTES, acceptImages, base64Of, imageFilesOf } from '../src/components/ComposerImages.tsx';
 import type { SessionEvent } from '../src/events/types.ts';
-import { mockApi, renderWith, session } from './helpers.tsx';
+import { SPACE, me, mockApi, renderWith, session } from './helpers.tsx';
 
 const S = '55555555-5555-4555-8555-555555555555';
 const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
@@ -82,5 +83,19 @@ describe('规格 052 输入框图片：粘贴与发送', () => {
     view([{ seq: 1, at: '2026-11-26T00:00:00Z', type: 'user.message', text: '看图', images: [{ id: '66666666-6666-4666-8666-666666666666', mimeType: 'image/png', bytes: 70, sha256: 'a'.repeat(64) }] } as SessionEvent]);
     const img = screen.getByTestId('prompt-images').querySelector('img')!;
     expect(img.getAttribute('src')).toBe(`/api/sessions/${S}/images/66666666-6666-4666-8666-666666666666`);
+  });
+});
+
+describe('规格 052 新会话页的图片', () => {
+  it('a screenshot pasted on the landing composer goes with the first message of the new session', async () => {
+    const calls = mockApi({ 'GET /api/me/instances': { body: [] }, 'POST /api/sessions': { status: 201, body: session({}) }, [`POST /api/sessions/${S}/messages`]: { status: 202, body: { queued: 1 } } });
+    const created: string[] = [];
+    renderWith(<Landing me={me as never} spaceId={SPACE} now={Date.now()} onSpace={() => undefined} onCreated={(x) => void created.push(x.id)} onOptions={() => undefined} />);
+    const box = screen.getByRole('textbox');
+    fireEvent.paste(box, { clipboardData: transfer([png()]) });
+    expect(await screen.findAllByTestId('composer-image')).toHaveLength(1);
+    await userEvent.type(box, '按这个截图做一个插件{Enter}');
+    await waitFor(() => expect(created).toEqual([S]));
+    expect(calls.find((c) => c.key === `POST /api/sessions/${S}/messages`)?.body).toEqual({ text: '按这个截图做一个插件', images: [{ mimeType: 'image/png', data: btoa(String.fromCharCode(...PNG)) }] });
   });
 });
