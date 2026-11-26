@@ -23,9 +23,10 @@ export interface Backends {
 }
 /**
  * Spec 054: how connections to tenant providers are checked. Default: public addresses only. The entry point sets
- * `allowPrivate` only under GULING_DEPLOYMENT=compose-dev (synthetic data only); tests set `resolve`.
+ * `allowPrivate` only with GULING_DEV_PROVIDER_PRIVATE=1 under compose-dev (synthetic data only); tests set `resolve` and
+ * `ca` (a test CA; the entry point never sets it, so providers are checked against the system trust store).
  */
-export const providerNetwork: { allowPrivate: boolean; resolve?: Resolver } = { allowPrivate: false };
+export const providerNetwork: { allowPrivate: boolean; resolve?: Resolver; ca?: string } = { allowPrivate: false };
 
 export interface Listening {
   url: string;
@@ -192,7 +193,7 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends, lo
     };
     res.on('close', () => ctrl.abort());
     // Spec 054: a tenant provider's URL comes from its own row (route); never a deployment entry of the same name.
-    const backend = route.provider !== undefined ? { url: route.provider.url, provider: { ...providerNetwork } } : backends[route.backend];
+    const backend = route.provider !== undefined ? { url: route.provider.url, provider: { allowPrivate: providerNetwork.allowPrivate, ...(providerNetwork.resolve === undefined ? {} : { resolve: providerNetwork.resolve }) }, ...(providerNetwork.ca === undefined ? {} : { ca: providerNetwork.ca }) } : backends[route.backend];
     let upstream: IncomingMessage;
     try {
       if (backend === undefined) throw new Error('backend not configured');
@@ -217,6 +218,10 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends, lo
       // Never forward the backend's error body (it may echo the request); 3xx included (never followed).
       upstream.destroy();
       await svc.meter(auth, route, 'error');
+      // Spec 054: a rejected key is the admin's to fix — say so plainly (the backend's body is never forwarded).
+      if (status === 401 || status === 403) throw new GatewayError(502, 'backend_auth_failed', '模型提供商拒绝了 API 密钥：请管理员在“设置 › 模型”中检查并更新密钥');
+      if (status === 404) throw new GatewayError(502, 'backend_model_not_found', '模型提供商找不到该模型或地址：请管理员在“设置 › 模型”中检查 Base URL 与模型名');
+      if (status === 429) throw new GatewayError(502, 'backend_rate_limited', '模型提供商限流，请稍后再试');
       throw new GatewayError(502, 'backend_error', '模型后端返回错误');
     }
     if (stream) {

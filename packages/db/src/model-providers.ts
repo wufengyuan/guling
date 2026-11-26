@@ -60,6 +60,19 @@ export class PgModelProviderStore implements ModelProviderStore {
   async removeStatus(tenantId: string, provider: string): Promise<void> {
     await this.db.withTenant(tenantId, (tx) => tx.query('delete from model_provider_status where tenant_id = $1 and provider = $2', [tenantId, provider]));
   }
+  async backendKeys(tenantId: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ backend: string }>('select backend from model_backend_keys where tenant_id = $1', [tenantId]));
+    return rows.map((r) => r.backend);
+  }
+  async setBackendKey(tenantId: string, backend: string, by: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) =>
+      tx.query(
+        `insert into model_backend_keys (tenant_id, backend, updated_by) values ($1, $2, $3)
+         on conflict (tenant_id, backend) do update set key_version = nextval('model_provider_key_version')::integer, updated_by = excluded.updated_by, updated_at = now()`,
+        [tenantId, backend, by],
+      ),
+    );
+  }
   async defaultModel(tenantId: string, memberId: string): Promise<string | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ model: string }>('select model from member_model_preferences where tenant_id = $1 and member_id = $2', [tenantId, memberId]));
     return rows[0]?.model;

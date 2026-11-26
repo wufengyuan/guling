@@ -86,8 +86,23 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
       setNote({ type: 'info', text: r.models.length > 0 ? `已获取 ${r.models.length} 个模型，请在"模型"中选择要使用的模型后保存` : '提供商没有返回模型，请手工填写模型名' });
     } else setNote({ type: 'error', text: `无法自动获取模型（${resultText(r.code)}），请手工填写模型名` });
   };
+  // Spec 054: a platform row (deployment backend, auth: tenant) — only this tenant's own key can be set.
+  const platform = initial?.source === 'platform';
   const save = () =>
     run('save', async () => {
+      if (platform) {
+        const apiKey = (form.getFieldValue('apiKey') as string | undefined) ?? '';
+        if (apiKey === '') {
+          onClose();
+          return;
+        }
+        await providersApi.update(key!, { apiKey });
+        form.setFieldValue('apiKey', '');
+        setStatus({ state: 'untested' });
+        onChanged();
+        setNote({ type: 'success', text: '已保存本单位的密钥，下一次请求即使用它；请测试连接' });
+        return;
+      }
       const v = await form.validateFields().catch(() => {
         setCustom(['custom']);
         throw new Error('请检查自定义设置中的必填项');
@@ -148,12 +163,17 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
         >
           <Input.Password data-testid="provider-key" autoComplete="new-password" placeholder={key === undefined ? '填入该提供商的 API 密钥' : '留空使用已保存凭据'} visibilityToggle={false} />
         </Form.Item>
+        {platform ? (
+          <div className="gl-meta" style={{ marginBottom: 12 }}>
+            平台提供的模型：可填入本单位自己的 API 密钥（只写），地址与模型由平台配置。{initial?.keyOverridden ? '当前使用本单位的密钥。' : '当前使用平台配置的密钥。'}
+          </div>
+        ) : null}
         <Collapse
+          style={platform ? { display: 'none' } : { borderTop: '1px solid var(--rule)', marginBottom: 12 }}
           ghost
           size="small"
           activeKey={custom}
           onChange={(k) => setCustom(Array.isArray(k) ? k : [k])}
-          style={{ borderTop: '1px solid var(--rule)', marginBottom: 12 }}
           items={[
             {
               key: 'custom',
@@ -283,6 +303,11 @@ export function ModelProviders({ spaceId }: { spaceId?: string }) {
                 <Button size="small" loading={testing === p.key} onClick={() => void test(p)} data-testid="row-test" autoInsertSpace={false}>
                   测试
                 </Button>
+                {p.source === 'platform' && p.keyEditable === true ? (
+                  <Button size="small" onClick={() => setEditing(editing !== 'new' && editing?.key === p.key ? undefined : p)} data-testid="row-edit" autoInsertSpace={false}>
+                    编辑
+                  </Button>
+                ) : null}
                 {p.source === 'tenant' ? (
                   <>
                     <Button size="small" onClick={() => setEditing(editing !== 'new' && editing?.key === p.key ? undefined : p)} data-testid="row-edit" autoInsertSpace={false}>

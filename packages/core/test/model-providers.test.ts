@@ -12,10 +12,11 @@ const member = (tenantId = A): Principal => ({ tenantId, memberId: '55555555-555
 
 const of = <T>(m: Map<string, T>, t: string) => [...m].filter(([k]) => k.startsWith(`${t}/`)).map(([, v]) => v);
 
-function setup(over: { auditFails?: (type: string) => boolean; keyFails?: boolean; noKeys?: boolean; dev?: boolean; probe?: { ok: boolean; code: string; models?: string[] }; egress?: boolean; routed?: string[] } = {}) {
+function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type: string) => boolean; keyFails?: boolean; noKeys?: boolean; dev?: boolean; probe?: { ok: boolean; code: string; models?: string[] }; egress?: boolean; routed?: string[] } = {}) {
   const providers = new Map<string, ProviderRecord>(); // `${tenant}/${id}`
   const statuses = new Map<string, ProviderStatusRecord>();
   const defaults = new Map<string, string>();
+  const overrides = new Set<string>();
   const catalog = new Map<string, ModelEntry>(); // `${tenant}/${name}`
   catalog.set(`${A}/claude`, { name: 'claude', backend: 'claude-gate', backendModel: 'claude-sonnet-4-5', egress: true, keyRef: `openbao:kv/guling/${A}/models/claude`, updatedAt: new Date() });
   const audits: AuditEvent[] = [];
@@ -47,6 +48,8 @@ function setup(over: { auditFails?: (type: string) => boolean; keyFails?: boolea
     removeStatus: async (t, p) => void statuses.delete(`${t}/${p}`),
     defaultModel: async (t, m) => defaults.get(`${t}/${m}`),
     setDefaultModel: async (t, m, model) => void (model === null ? defaults.delete(`${t}/${m}`) : defaults.set(`${t}/${m}`, model)),
+    backendKeys: async (t) => [...overrides].filter((k) => k.startsWith(`${t}/`)).map((k) => k.slice(t.length + 1)),
+    setBackendKey: async (t, b) => void overrides.add(`${t}/${b}`),
   };
   const models: ModelCatalogStore = {
     list: async (t) => of(catalog, t),
@@ -89,7 +92,7 @@ function setup(over: { auditFails?: (type: string) => boolean; keyFails?: boolea
     },
     tenancy: { assertCanEnterSpace: async (p, spaceId) => (spaceId === SPACE && p.tenantId === A ? undefined : Promise.reject(new DomainError('forbidden', 'no'))), spacesOf: async (t) => (t === A ? [{ id: SPACE, name: '门诊' }] : []) },
     available: async (t) => ({ ids: ['claude', ...of(catalog, t).filter((m) => m.backend.startsWith('tp-')).map((m) => m.name)], spaceDefault: 'claude' }),
-    backends: new Map([['claude-gate', { egress: true }]]),
+    backends: new Map([['claude-gate', { egress: true, ...(over.platformAuth === undefined ? {} : { auth: over.platformAuth }) }]]),
     dev: over.dev ?? false,
     log: (e) => void logs.push(e),
   });
@@ -238,6 +241,25 @@ describe('规格 054 模型提供商服务', () => {
     await t.svc.update(admin(), 'tp-deepseek', { baseUrl: 'https://api.deepseek.com/beta' });
     await t.svc.update(admin(), 'tp-deepseek', { baseUrl: 'https://other.example.test/v1', apiKey: 'sk-synthetic-other-01' });
     expect(t.providers.get(`${A}/deepseek`)!.baseUrl).toBe('https://other.example.test/v1');
+  });
+
+  it('平台行（部署后端 auth: tenant）：租户管理员可设置本单位自己的密钥（只写，tp-o-<后端>），auth: platform 的不行', async () => {
+    const t = setup({ platformAuth: 'tenant' });
+    await t.svc.test(admin(), 'claude-gate');
+    const before = (await t.svc.view(admin())).providers.find((p) => p.key === 'claude-gate')!;
+    expect(before).toMatchObject({ keyEditable: true, keyOverridden: false, status: { state: 'ok' } });
+    const v = await t.svc.update(admin(), 'claude-gate', { apiKey: SECRET });
+    expect(v).toMatchObject({ keyOverridden: true, status: { state: 'untested' } });
+    expect(t.keyWrites).toEqual([{ tenantId: A, name: 'tp-o-claude-gate', apiKey: SECRET }]);
+    expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.key-overridden', target: 'claude-gate' });
+    expect(JSON.stringify([v, t.audits])).not.toContain(SECRET);
+    await expect(t.svc.update(admin(), 'claude-gate', { apiKey: SECRET, baseUrl: 'https://x.test/v1' })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+    await expect(t.svc.update(member(), 'claude-gate', { apiKey: SECRET })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(t.svc.update(admin(B), 'claude-gate', { apiKey: SECRET })).rejects.toMatchObject({ code: 'not-found' });
+    const platform = setup({ platformAuth: 'platform' });
+    expect((await platform.svc.view(admin())).providers[0]).toMatchObject({ keyEditable: false });
+    await expect(platform.svc.update(admin(), 'claude-gate', { apiKey: SECRET })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+    expect(platform.keyWrites).toEqual([]);
   });
 
   it('控制台目录不能新建、改写或删除提供商托管的行（provider-managed）', async () => {

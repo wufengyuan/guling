@@ -4,7 +4,9 @@ import { DomainError } from './errors.ts';
 
 export type ProviderKind = 'openai-compatible' | 'anthropic' | 'deepseek';
 export const PROVIDER_KINDS: readonly ProviderKind[] = ['openai-compatible', 'anthropic', 'deepseek'];
-export const PROVIDER_ID = /^[a-z][a-z0-9-]{1,23}$/;
+/** `o-` is reserved: `tp-o-<backend>` holds a tenant's key override of a deployment backend. */
+export const PROVIDER_ID = /^(?!o-)[a-z][a-z0-9-]{1,23}$/;
+export const overrideKeyName = (backend: string) => `tp-o-${backend}`;
 /** Catalog backend names of tenant providers; the deployment's backends file may not use the prefix. */
 export const PROVIDER_BACKEND_PREFIX = 'tp-';
 export const providerBackend = (id: string) => `${PROVIDER_BACKEND_PREFIX}${id}`;

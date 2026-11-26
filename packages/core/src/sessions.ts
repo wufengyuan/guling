@@ -134,6 +134,8 @@ export interface SessionRecord {
   presetRoutes?: PresetRoutes | null;
   /** Joined at read: the revision's title, or the author's draft title (sessions are readable by their owner only). */
   presetTitle?: string | null;
+  /** Spec 054: the model the session was opened with (preset orchestrator, member default or space default). */
+  model?: string | null;
   presetRevision?: number | null;
   /** Spec 038 snapshot (immutable after insert): the bound plugin drafts; non-null = plugin trial session. */
   pluginDrafts?: PluginDraftBinding[] | null;
@@ -840,7 +842,7 @@ export class SessionService {
               presetRoutes: plan.content.routes,
               ...trialExpiry,
             };
-      const row = { id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, ...snapshot, ...(pluginDrafts !== null ? { pluginDrafts } : {}) };
+      const row = { id: crypto.randomUUID(), tenantId: p.tenantId, spaceId: input.spaceId, memberId: p.memberId, instanceId, purpose: input.purpose, model: model ?? profile.modelGateway.defaultModel, ...snapshot, ...(pluginDrafts !== null ? { pluginDrafts } : {}) };
       // A trial session's limit check and its insert are serialised per member (security review L5).
       // Security review L3: the per-member trial limit is never skipped (it lives in the preset service).
       if (trial && this.presets === undefined) throw new DomainError('unavailable', '试跑实例暂不可用，请稍后再试', { publicCode: 'trial-unavailable' });

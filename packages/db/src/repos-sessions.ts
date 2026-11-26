@@ -117,8 +117,9 @@ interface SessionRow {
   parent_session_id?: string | null;
   preset_title?: string | null;
   preset_revision?: number | null;
+  model?: string | null;
 }
-const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, plugin_drafts, session_kind, parent_session_id';
+const SESSION_COLS = 'id, tenant_id, space_id, member_id, instance_id, kernel_session_id, purpose, preset, status, title, title_enc, created_at, expires_at, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, plugin_drafts, session_kind, parent_session_id, model';
 const toSession = (r: SessionRow): SessionRecord => ({
   id: r.id,
   tenantId: r.tenant_id,
@@ -141,6 +142,7 @@ const toSession = (r: SessionRow): SessionRecord => ({
   pluginDrafts: r.plugin_drafts,
   kind: r.session_kind ?? 'standard',
   parentSessionId: r.parent_session_id ?? null,
+  model: r.model ?? null,
   ...(r.preset_title === undefined ? {} : { presetTitle: r.preset_title ?? null, presetRevision: r.preset_revision ?? null }),
   ...(r.bg_used === undefined ? {} : { breakGlass: r.bg_id ? { id: r.bg_id, expiresAt: r.bg_expires_at! } : null, breakGlassUsed: r.bg_used === true }),
   ...(r.domain_only === undefined ? {} : { instanceClass: r.instance_class ?? null, domainOnly: r.domain_only === true }),
@@ -203,8 +205,8 @@ export class PgSessionStore implements SessionStore {
     await this.crypto.ready();
     const { rows } = await this.db.withTenant(r.tenantId, (tx) =>
       tx.query<SessionRow>(
-        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at, plugin_drafts, session_kind, parent_session_id)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days'), $15::jsonb, $16, $17) returning ${this.cols()}`,
+        `insert into sessions (id, tenant_id, space_id, member_id, instance_id, purpose, preset, preset_kind, preset_revision_id, preset_draft_id, preset_hash, preset_tools, preset_routes, expires_at, plugin_drafts, session_kind, parent_session_id, model)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, coalesce($14::timestamptz, now() + interval '7 days'), $15::jsonb, $16, $17, $18) returning ${this.cols()}`,
         [
           r.id,
           r.tenantId,
@@ -223,6 +225,7 @@ export class PgSessionStore implements SessionStore {
           r.pluginDrafts === undefined || r.pluginDrafts === null ? null : JSON.stringify(r.pluginDrafts),
           r.kind ?? 'standard',
           r.parentSessionId ?? null,
+          r.model ?? null,
         ],
       ),
     );

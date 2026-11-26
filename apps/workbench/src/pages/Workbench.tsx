@@ -15,6 +15,7 @@ import { TrialCard } from '../authoring/TrialCard.tsx';
 import { FilesPanel } from '../right/FilesPanel.tsx';
 import { SkillPanel } from '../right/SkillPanel.tsx';
 import { SettingsPage } from '../settings/SettingsPage.tsx';
+import { useSessionModel } from '../settings/useSessionModel.ts';
 import { consoleAccess } from '../api/admin.ts';
 import { ApiError, api, type Me, type Session } from '../api/client.ts';
 import { ApprovalList } from '../components/ApprovalList.tsx';
@@ -143,6 +144,8 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   // The space's agent routes: the composer shows the model of the session's agent (or the default).
   const presets = useQuery({ queryKey: ['space-presets', session?.spaceId], queryFn: () => api.spacePresets(session!.spaceId), enabled: session !== undefined, retry: false, staleTime: 60_000 });
   const route0 = (presets.data ?? []).find((p) => (session?.presetTitle ? p.title === session.presetTitle : p.name === 'default'))?.routes.orchestrator;
+  // Spec 054: the session's own model (e.g. the member's default), not just the space default.
+  const activeModel = useSessionModel(session, route0);
   const timeline = useMemo(() => reduceEvents(stream.events), [stream.events]);
   const tool = selectedTool === undefined ? undefined : timeline.turns.find((t) => t.tools.has(selectedTool))?.tools.get(selectedTool);
   const currentSpace = me.spaces.find((s) => s.id === spaceId);
@@ -651,7 +654,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
             hideDomainOnlyNotice={domainOnly}
             composerDock={apps.docks}
             {...(authoringSession ? { welcome: zh.authoring.welcome } : {})}
-            {...(route0 === undefined ? {} : { model: { name: route0.name, egress: route0.egress } })}
+            {...(activeModel === undefined ? {} : { model: activeModel })}
             {...(personal && sessionInstance?.capabilityPolicy === 'personal-no-local-tools' ? { permissionMode: '只读工作区（本地工具关闭）' } : {})}
             banner={
               pendingRestart ? (

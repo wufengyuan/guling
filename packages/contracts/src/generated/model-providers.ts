@@ -49,7 +49,9 @@ export interface paths {
         head?: never;
         /**
          * 编辑模型提供商（租户管理员）
-         * @description 只改出现的字段。`apiKey` 留空或不出现表示不改密钥。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
+         * @description 只改出现的字段。`apiKey` 留空或不出现表示不改密钥。平台提供的行（`providerKey` 为部署后端名）只接受 `apiKey`：部署后端
+         *     `auth: tenant` 时写入本租户自己的密钥 `kv/guling/<租户>/models/tp-o-<后端>` 并取代目录行的密钥引用（下一次请求生效，审计
+         *     `model-provider.key-overridden`）；`auth: platform` 的密钥由平台管理员以 `pnpm secrets:platform` 配置（400 `provider-managed`）。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
          *     路由引用的模型不能删除（409 `provider-in-use`）。审计 `model-provider.updated`。
          *
          */
@@ -171,6 +173,10 @@ export interface components {
             status: components["schemas"]["ProviderStatus"];
             /** Format: date-time */
             updatedAt?: string;
+            /** @description 平台提供的行：部署后端 auth 为 tenant 时，租户管理员可设置本单位自己的密钥（只写） */
+            keyEditable?: boolean;
+            /** @description 平台提供的行：已使用本单位自己的密钥 */
+            keyOverridden?: boolean;
         };
         ModelProvidersView: {
             canManage: boolean;

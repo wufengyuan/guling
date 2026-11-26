@@ -23,6 +23,8 @@ export const sessionDto = (s: SessionRecord) => ({
   trial: s.presetKind === 'draft' || (s.pluginDrafts ?? null) !== null,
   // Spec 043 AC1: authoring sessions are labelled "创作（仅你可见）" by the workbench.
   kind: s.kind ?? 'standard',
+  // Spec 054: the model the session uses (the composer shows it); null for sessions from before.
+  model: s.model ?? null,
   // Spec 038 AC6: the bound plugin drafts (snapshot); absent for other sessions.
   ...((s.pluginDrafts ?? null) !== null ? { pluginDrafts: s.pluginDrafts!.map((b) => ({ pluginId: b.pluginId, name: b.name, bundleHash: b.bundleHash })) } : {}),
 });

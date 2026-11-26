@@ -65,6 +65,35 @@ create policy tenant_isolation on model_provider_status
   with check (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 grant select, insert, update, delete on model_provider_status to guling_app;
 
+-- 平台后端（部署清单中 auth: tenant 的后端，如 claude-gate）上本租户自己的密钥覆盖：密钥写在 OpenBao
+-- kv/guling/<租户>/models/tp-o-<后端>（只写），本表只记版本（网关缓存以它为键，换密钥下一次请求即生效）。
+create table model_backend_keys (
+  tenant_id uuid not null references tenants (id),
+  backend text not null check (backend ~ '^[a-z][a-z0-9-]{1,31}$' and backend !~ '^tp-'),
+  key_version integer not null default nextval('model_provider_key_version') check (key_version > 0),
+  updated_by uuid not null,
+  updated_at timestamptz not null default now(),
+  primary key (tenant_id, backend),
+  foreign key (tenant_id, updated_by) references members (tenant_id, id)
+);
+comment on table model_backend_keys is '规格 054：本租户对平台后端的密钥覆盖（密钥只在 OpenBao）';
+comment on column model_backend_keys.tenant_id is 'L1 加密:否 所属租户';
+comment on column model_backend_keys.backend is 'L1 加密:否 部署后端名';
+comment on column model_backend_keys.key_version is 'L1 加密:否 密钥版本（全局序列）';
+comment on column model_backend_keys.updated_by is 'L1 加密:否 最后修改人';
+comment on column model_backend_keys.updated_at is 'L1 加密:否 最后修改时间';
+alter table model_backend_keys enable row level security;
+alter table model_backend_keys force row level security;
+create policy tenant_isolation on model_backend_keys
+  using (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+  with check (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+grant select, insert, update, delete on model_backend_keys to guling_app;
+grant select on model_backend_keys to guling_gateway;
+
+-- 会话实际使用的模型（创建时确定：preset 编排模型、成员默认模型或空间缺省），输入框下方显示它。
+alter table sessions add column model text check (model ~ '^[a-z0-9][a-z0-9._-]{1,63}$');
+comment on column sessions.model is 'L1 加密:否 会话使用的模型（目录模型名或 guling-default；规格 054）';
+
 -- 成员自己选的默认模型（目录模型名；不可用时新会话照旧用空间缺省）。
 create table member_model_preferences (
   tenant_id uuid not null,

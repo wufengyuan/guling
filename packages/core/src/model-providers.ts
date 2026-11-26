@@ -6,7 +6,7 @@ import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, can, type Principal } from './authz.ts';
 import { possiblyEgress, type ModelCatalogStore, type ModelEntry } from './console.ts';
 import { DomainError } from './errors.ts';
-import { CONTROL, ID_BASE, MAX_PROVIDER_MODELS, MODEL_NAME, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, isProviderBackend, providerBackend, providerKeyRef, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
+import { CONTROL, ID_BASE, MAX_PROVIDER_MODELS, MODEL_NAME, overrideKeyName, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, isProviderBackend, providerBackend, providerKeyRef, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
 
 export { DEFAULT_BASE_URL, MAX_PROVIDER_MODELS, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, assertNotProviderManaged, isProviderBackend, providerBackend, providerKeyRef, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
 
@@ -57,6 +57,10 @@ export interface ModelProviderStore {
   removeStatus(tenantId: string, provider: string): Promise<void>;
   defaultModel(tenantId: string, memberId: string): Promise<string | undefined>;
   setDefaultModel(tenantId: string, memberId: string, model: string | null): Promise<void>;
+  /** Deployment backends the tenant has its own key for (`model_backend_keys`). */
+  backendKeys(tenantId: string): Promise<string[]>;
+  /** Records (or re-versions) the tenant's key override of a deployment backend. */
+  setBackendKey(tenantId: string, backend: string, by: string): Promise<void>;
 }
 /** OpenBao `kv/guling/<tenant>/models/<name>` (field `apiKey`): write and delete only — never read. Errors never carry the key. */
 export interface ProviderKeyStore {
@@ -90,6 +94,10 @@ export interface ProviderView {
   models: ProviderModelView[];
   status: { state: 'ok' | 'failed' | 'untested'; code?: string; model?: string; testedAt?: string };
   updatedAt?: string;
+  /** Platform rows: the tenant admin may set the tenant's own key (deployment backend with `auth: tenant`). */
+  keyEditable?: boolean;
+  /** Platform rows: the tenant's own key replaces the deployment's key reference. */
+  keyOverridden?: boolean;
 }
 export interface ProvidersView {
   canManage: boolean;
@@ -132,7 +140,7 @@ export interface ModelProviderDeps {
   /** The models a session of the space may use (its kernel profile) and the space default. */
   available(tenantId: string, spaceId: string): Promise<{ ids: string[]; spaceDefault: string }>;
   /** The deployment's backends (names and egress), for the platform rows' "possibly egress". */
-  backends?: ReadonlyMap<string, { egress: boolean }>;
+  backends?: ReadonlyMap<string, { egress: boolean; auth?: string }>;
   /** GULING_DEPLOYMENT=compose-dev: plain http base URLs allowed (synthetic data only). */
   dev: boolean;
   log?: (e: Record<string, unknown>) => void;
@@ -166,7 +174,7 @@ export class ModelProviderService {
       await this.d.tenancy.assertCanEnterSpace(p, spaceId);
       available = await this.d.available(p.tenantId, spaceId);
     } else if (!canManage) throw new DomainError('invalid', '请指定空间', { publicCode: 'invalid' });
-    const [catalog, providers, statuses, defaultModel] = await Promise.all([this.d.catalog.list(p.tenantId), this.d.store.list(p.tenantId), this.d.store.statuses(p.tenantId), this.d.store.defaultModel(p.tenantId, p.memberId)]);
+    const [catalog, providers, statuses, defaultModel, overrides] = await Promise.all([this.d.catalog.list(p.tenantId), this.d.store.list(p.tenantId), this.d.store.statuses(p.tenantId), this.d.store.defaultModel(p.tenantId, p.memberId), canManage ? this.d.store.backendKeys(p.tenantId) : Promise.resolve([] as string[])]);
     const status = new Map(statuses.map((s) => [s.provider, s]));
     const statusOf = (key: string): ProviderView['status'] => {
       const s = status.get(key);
@@ -185,7 +193,7 @@ export class ModelProviderService {
     const platform = new Map<string, ModelEntry[]>();
     for (const m of catalog) if (!isProviderBackend(m.backend) && visible(m)) platform.set(m.backend, [...(platform.get(m.backend) ?? []), m]);
     for (const [backend, rows] of [...platform].toSorted((a, b) => a[0].localeCompare(b[0]))) {
-      out.push({ key: backend, source: 'platform', displayName: platformProviderLabel(backend, rows.map((m) => m.backendModel)), models: rows.map(modelView), status: statusOf(backend) });
+      out.push({ key: backend, source: 'platform', displayName: platformProviderLabel(backend, rows.map((m) => m.backendModel)), models: rows.map(modelView), status: statusOf(backend), ...(canManage ? { keyEditable: this.keyEditable(backend), keyOverridden: overrides.includes(backend) } : {}) });
     }
     return { canManage, providers: out, defaultModel: defaultModel ?? null, ...(available === undefined ? {} : { spaceDefault: available.spaceDefault }) };
   }
@@ -289,8 +297,42 @@ export class ModelProviderService {
     return this.one(p, created.id);
   }
 
+  /** A deployment backend whose key is the tenant's (`auth: tenant`): its tenant admin may set the key (write-only). */
+  private keyEditable(backend: string): boolean {
+    return !isProviderBackend(backend) && this.d.backends?.get(backend)?.auth === 'tenant';
+  }
+
+  /**
+   * Spec 054: the tenant's own key for a platform row. Written to `kv/guling/<tenant>/models/tp-o-<backend>`; the gateway
+   * uses it in place of the catalog key_ref from the next request on (versioned). `auth: platform` keys are the platform
+   * admin's (`pnpm secrets:platform`, read by the gateway at start-up) and are refused here.
+   */
+  private async overrideKey(p: Principal, backend: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown }): Promise<ProviderView> {
+    if (!/^[a-z][a-z0-9-]{1,31}$/.test(backend) || !(await this.d.catalog.list(p.tenantId)).some((m) => m.backend === backend)) throw notFound();
+    if (!this.keyEditable(backend)) throw new DomainError('invalid', '该平台提供商的密钥由平台管理员配置，不能在此修改', { publicCode: 'provider-managed' });
+    if (patch.displayName !== undefined || patch.baseUrl !== undefined || patch.models !== undefined) throw new DomainError('invalid', '平台提供的模型只能修改本单位使用的 API 密钥', { publicCode: 'provider-managed' });
+    if (!apiKeyOk(patch.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
+    const keys = this.d.keys;
+    if (keys === undefined) throw keyStoreUnavailable();
+    await this.tx.inTenant(p.tenantId, async () => {
+      await this.d.store.setBackendKey(p.tenantId, backend, p.memberId);
+      await this.d.store.removeStatus(p.tenantId, backend);
+      await this.record(p, 'model-provider.key-overridden', backend, { backend });
+      try {
+        await keys.write(p.tenantId, overrideKeyName(backend), patch.apiKey as string);
+      } catch {
+        throw keyStoreUnavailable();
+      }
+    });
+    this.log({ event: 'model-provider.key-overridden', tenantId: p.tenantId, backend });
+    const v = (await this.view(p)).providers.find((x) => x.key === backend);
+    if (v === undefined) throw notFound();
+    return v;
+  }
+
   async update(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
     authorize(p, 'model.manage');
+    if (!isProviderBackend(key)) return this.overrideKey(p, key, patch);
     const id = this.idOf(key);
     const displayName = patch.displayName === undefined ? undefined : this.checkName(patch.displayName);
     const baseUrl = patch.baseUrl === undefined ? undefined : this.checkUrl(patch.baseUrl);

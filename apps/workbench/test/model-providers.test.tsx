@@ -80,4 +80,20 @@ describe('规格 054 设置 › 模型', () => {
     await userEvent.click(within(editor).getByTestId('provider-cancel'));
     await waitFor(() => expect(screen.queryByTestId('provider-editor')).toBeNull());
   });
+
+  it('REQ-MOD-002 平台行（auth: tenant）：管理员可填本单位的密钥（只写），不能改地址或模型', async () => {
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: { body: { canManage: true, providers: [{ ...claude, keyEditable: true, keyOverridden: false }], defaultModel: null, spaceDefault: 'claude' } },
+      'PATCH /api/model-providers/claude-gate': { body: { ...claude, keyEditable: true, keyOverridden: true, status: { state: 'untested' } } },
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    const row = (await screen.findAllByTestId('provider-row'))[0]!;
+    expect(within(row).queryByTestId('row-delete')).toBeNull();
+    await userEvent.click(within(row).getByTestId('row-edit'));
+    const editor = within(row).getByTestId('provider-editor');
+    fireEvent.change(within(editor).getByTestId('provider-key'), { target: { value: 'sk-synthetic-tenant-own-01' } });
+    await userEvent.click(within(editor).getByTestId('provider-save'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/claude-gate')?.body).toEqual({ apiKey: 'sk-synthetic-tenant-own-01' }));
+    expect((await within(editor).findByTestId('provider-note')).textContent).toContain('下一次请求即使用它');
+  });
 });

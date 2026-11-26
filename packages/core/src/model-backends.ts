@@ -137,7 +137,7 @@ export function parseSupervisorConfig(raw: unknown, backends: ModelBackends, env
  * The server's view (spec 022 AC1): names and egress from MODEL_BACKENDS_FILE, validated like the gateway. Unset: undefined
  * (the spec 013 kind rule). Anything malformed throws (refuse to start).
  */
-export function serverModelBackends(env: Record<string, string | undefined>, read: (path: string) => string): Map<string, { egress: boolean; imageInput?: boolean }> | undefined {
+export function serverModelBackends(env: Record<string, string | undefined>, read: (path: string) => string): Map<string, { egress: boolean; auth: BackendAuth; imageInput?: boolean }> | undefined {
   const file = env.MODEL_BACKENDS_FILE;
   // Security review L6: required in production (the compose stack sets it too); development and tests may omit it.
   if (file === undefined || file === '') {
@@ -146,5 +146,5 @@ export function serverModelBackends(env: Record<string, string | undefined>, rea
   }
   if (!file.startsWith('/')) throw new Error('MODEL_BACKENDS_FILE must be an absolute path');
   const all = parseModelBackends(JSON.parse(read(file)) as unknown, { production: env.NODE_ENV === 'production', allowSim: env.GULING_ALLOW_SIM_MODEL === '1', ...(env.GULING_DEPLOYMENT === undefined ? {} : { deployment: env.GULING_DEPLOYMENT }) });
-  return new Map([...all].map(([name, b]) => [name, { egress: b.egress, ...(b.imageInput === true ? { imageInput: true } : {}) }]));
+  return new Map([...all].map(([name, b]) => [name, { egress: b.egress, auth: b.auth, ...(b.imageInput === true ? { imageInput: true } : {}) }]));
 }

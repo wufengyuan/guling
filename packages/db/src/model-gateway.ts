@@ -28,15 +28,19 @@ export class PgModelRouteSource implements ModelRouteSource {
   /** Spec 054: a `tp-` backend's provider row comes with the catalog row (same query, same tenant, RLS) — never cached. */
   async get(tenantId: string, name: string): Promise<ModelRoute | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null; p_url: string | null; p_kind: string | null; p_key_version: number | null }>(
-        `select c.backend, c.backend_model, c.egress, c.key_ref, p.base_url as p_url, p.kind as p_kind, p.key_version as p_key_version
+      tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null; p_url: string | null; p_kind: string | null; p_key_version: number | null; k_version: number | null }>(
+        `select c.backend, c.backend_model, c.egress, c.key_ref, p.base_url as p_url, p.kind as p_kind, p.key_version as p_key_version, k.key_version as k_version
            from model_catalog c left join model_providers p on p.tenant_id = c.tenant_id and c.backend = 'tp-' || p.id
+                left join model_backend_keys k on k.tenant_id = c.tenant_id and k.backend = c.backend
           where c.tenant_id = $1 and c.name = $2`,
         [tenantId, name],
       ),
     );
     const r = rows[0];
-    return r && { backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef: r.key_ref, ...(r.p_url === null || r.p_kind === null || r.p_key_version === null ? {} : { provider: { url: r.p_url, kind: r.p_kind, keyVersion: r.p_key_version } }) };
+    if (r === undefined) return undefined;
+    // Spec 054: the tenant's own key for a deployment backend replaces the row's key_ref (same tenant path, versioned).
+    const keyRef = r.k_version === null ? r.key_ref : `openbao:kv/guling/${tenantId}/models/tp-o-${r.backend}`;
+    return { backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef, ...(r.k_version === null ? {} : { keyVersion: r.k_version }), ...(r.p_url === null || r.p_kind === null || r.p_key_version === null ? {} : { provider: { url: r.p_url, kind: r.p_kind, keyVersion: r.p_key_version } }) };
   }
 
   /** Spec 054 (`/internal/providers` op `models`): one provider of the tenant (RLS), or undefined. */

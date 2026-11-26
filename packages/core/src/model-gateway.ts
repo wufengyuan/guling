@@ -19,6 +19,8 @@ export interface ModelRoute {
   backendModel: string;
   egress: boolean;
   keyRef: string | null;
+  /** Spec 054: the version of the tenant's key override on a deployment backend (its key_ref is then `…/tp-o-<backend>`). */
+  keyVersion?: number;
   /** Spec 054: the tenant provider of a `tp-` backend, read with the catalog row (same query, RLS). */
   provider?: TenantProvider;
 }
@@ -154,6 +156,8 @@ export interface ResolvedRoute {
   override?: 'domain-only-override';
   /** The catalog row's key reference (validated for this tenant), resolved by `backendKey` right before the call. */
   keyRef: string | null;
+  /** Spec 054: key version of a tenant key override (the key cache is keyed by it: a new key applies on the next request). */
+  keyVersion?: number;
   /** Spec 054: a tenant provider route — its URL (checked again here) and key version. */
   provider?: TenantProvider;
 }
@@ -519,7 +523,7 @@ export class ModelGatewayService {
     // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
     if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
     // Security review L2: the L3 refusals come before the domain-only decision (no override audit for a refused route).
-    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef, ...(tenantProvider ? { provider: r.provider! } : {}) }));
+    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef, ...(r.keyVersion === undefined ? {} : { keyVersion: r.keyVersion }), ...(tenantProvider ? { provider: r.provider! } : {}) }));
   }
 
   /** Spec 039 AC7: a domain-only instance's request goes to the local default, audited first (an audit failure refuses). */
@@ -600,7 +604,7 @@ export class ModelGatewayService {
     if (route.keyRef === null) return undefined;
     try {
       if (this.deps.modelKeys === undefined) throw new Error('no key source');
-      return await this.deps.modelKeys.get(auth.tenantId, route.keyRef, route.provider?.keyVersion);
+      return await this.deps.modelKeys.get(auth.tenantId, route.keyRef, route.provider?.keyVersion ?? route.keyVersion);
     } catch {
       throw this.keyUnavailable(auth, route.model);
     }

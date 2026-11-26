@@ -73,7 +73,7 @@ export function providerProbe(d: ProbeDeps) {
       const key = await tenantKey(tenantId, providerKeyRef(tenantId, providerId), p.keyVersion);
       if (key === undefined) return { ok: false, code: 'key-unavailable' };
       const t0 = now();
-      const r = await call(`${p.url.replace(/\/+$/, '')}/models`, { method: 'GET', headers: headers(p.kind, key), provider: { ...providerNetwork } });
+      const r = await call(`${p.url.replace(/\/+$/, '')}/models`, { method: 'GET', headers: headers(p.kind, key), provider: { allowPrivate: providerNetwork.allowPrivate, ...(providerNetwork.resolve === undefined ? {} : { resolve: providerNetwork.resolve }) }, ...(providerNetwork.ca === undefined ? {} : { ca: providerNetwork.ca }) });
       const ms = Math.max(0, Math.round(now() - t0));
       d.log({ event: 'provider.models', tenantId, provider: providerId, result: 'error' in r ? r.error : r.status, ms });
       if ('error' in r) return { ok: false, code: r.error, ms };
@@ -105,14 +105,14 @@ export function providerProbe(d: ProbeDeps) {
         if (key === undefined) return { ok: false, code: 'key-unavailable' };
         url = r.provider.url;
         kind = r.provider.kind;
-        net = { provider: { ...providerNetwork } };
+        net = { provider: { allowPrivate: providerNetwork.allowPrivate, ...(providerNetwork.resolve === undefined ? {} : { resolve: providerNetwork.resolve }) }, ...(providerNetwork.ca === undefined ? {} : { ca: providerNetwork.ca }) };
       } else {
         const meta = d.meta.get(r.backend);
         const b = d.backends[r.backend];
         if (meta === undefined || b === undefined) return { ok: false, code: 'backend-unavailable' };
         if ((meta.egress !== false || r.egress) && !d.egressEnabled) return { ok: false, code: 'egress-off' };
         if (meta.auth === 'platform') key = d.platformKeys.get(r.backend);
-        else if (meta.auth === 'tenant' || (meta.auth === undefined && r.keyRef !== null)) key = await tenantKey(tenantId, r.keyRef);
+        else if (meta.auth === 'tenant' || (meta.auth === undefined && r.keyRef !== null)) key = await tenantKey(tenantId, r.keyRef, r.keyVersion);
         if ((meta.auth === 'platform' || meta.auth === 'tenant') && key === undefined) return { ok: false, code: 'key-unavailable' };
         url = b.url;
         net = { ...(b.inDomain === undefined ? {} : { inDomain: b.inDomain }), ...(b.ca === undefined ? {} : { ca: b.ca }) };

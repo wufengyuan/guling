@@ -982,7 +982,7 @@ export function composeServices(
   const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, hmac: envelope.hmac, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
   // Spec 024: executors — only in the executor pool (createExecutor answers 503 without an executor host).
   const modelCatalog = new PgModelCatalogStore(db);
-  const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean; imageInput?: boolean }>();
+  const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean; auth?: 'none' | 'tenant' | 'platform'; imageInput?: boolean }>();
   const catalogRows = async (tenantId: string) => new Map((await modelCatalog.list(tenantId)).map((m) => [m.name, { egress: m.egress, backend: m.backend }]));
   const executors = runtime.executor === undefined ? undefined : new ExecutorService({
     store: new PgExecutorStore(db),

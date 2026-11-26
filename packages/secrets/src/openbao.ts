@@ -35,8 +35,8 @@ export function classifyHealth(status: number | 'error'): HealthClass {
 const PATH = /^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,200}$/;
 const DS_TENANT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DS_REF = /^[a-z0-9][a-z0-9-]{2,62}$/;
-/** Spec 054: only tenant provider keys (`tp-<id>`) are written by the server — never another model key of the tenant. */
-const PROVIDER_KEY = /^tp-[a-z][a-z0-9-]{1,23}$/;
+/** Spec 054: only tenant provider keys (`tp-<id>`, and `tp-o-<backend>` overrides) are written by the server — never another model key of the tenant. */
+const PROVIDER_KEY = /^tp-[a-z][a-z0-9-]{1,36}$/;
 const KEY = /^guling-[a-z0-9-]{1,80}$/;
 const DB_ROLES: readonly DbRole[] = ['guling-app', 'guling-dataplane', 'guling-gateway', 'guling-archiver', 'guling-backfill'];
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';

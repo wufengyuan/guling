@@ -3158,6 +3158,8 @@ export interface components {
             breakGlass: components["schemas"]["BreakGlass"] | null;
             /** @description 本会话是否曾使用紧急访问（紧急访问期间取得的数据仍在模型上下文中，R23） */
             breakGlassUsed: boolean;
+            /** @description 会话使用的模型（创建时确定：preset 编排模型、成员默认模型或空间缺省；规格 054）。之前的会话为 null */
+            model?: string | null;
             /** @description 所用 preset 的标题（读取时联查：发布版本取版本表，草稿只在作者本人读取时取草稿表，已删除为"已删除的草稿"）；默认为 null */
             presetTitle: string | null;
             /** @description 绑定的发布版本号；草稿试跑与默认为 null */
