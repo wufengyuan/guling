@@ -31,6 +31,20 @@
 6. 演示数据：`node tools/stack/src/demo-showcase.ts`。
 7. 云安全组放行 `EDGE_PORT/TCP`。
 
+## 增量重部署：`pnpm remote:redeploy`（2026-11-26 起测试服务器是唯一运行栈的地方）
+
+```
+pnpm remote:redeploy                     # 按自上次部署提交以来的改动路径决定重建哪些镜像
+pnpm remote:redeploy --services edge,server   # 只重建指定镜像（别名：server、workbench、personal、plugin-runner）
+pnpm remote:redeploy --all --seed        # 全部重建，之后运行 demo-showcase
+pnpm remote:redeploy --prune             # 成功后另外清理悬空镜像、把构建缓存限制在 15GB（默认不清理）
+```
+
+- 前提：SSH 主控连接 `/tmp/guling-ssh-%r@%h` 已打开（不存在时命令直接退出并提示）。只部署**已提交的 HEAD**，工作区未提交的改动不上传。
+- 多个 agent 可同时调用：服务器作业以 `flock /opt/guling/deploy.lock` 排队；作业以 `setsid nohup` 在服务器后台运行，本机每 15 秒轮询日志 `/opt/guling/redeploy/<时间>-<提交>.log`，SSH 断开不中断构建。
+- 流程：上传 `git archive HEAD` → 锁内解包到 `/opt/guling/repo`（不覆盖 `.env`、`.generated/`、OpenBao 卷与 `/opt/guling` 下的服务器专用文件）→ `mirror-context.sh` → 逐个 `docker compose build` → `stack up --no-build`（只重建镜像或配置变化的容器，迁移照常执行）→ 可选 demo-showcase → 记录 `/opt/guling/deployed-commit`（手选 `--services` 时不记录，避免自动检测漏掉其他镜像）→ 核对按摘要固定的镜像有标签 → 健康摘要。
+- 路径到镜像：`apps/workbench` → edge；`apps/server` → server（migrate）；`apps/runtime-host`、`runtime/` → runtime-dsh 与个人宿主；`apps/plugin-runner` → 插件运行器与个人宿主；`packages/`、锁文件、`node-app.Dockerfile` → 全部；文档、规格、`tools/`、`e2e/`、compose 配置不重建镜像（仍会 `stack up` 应用配置）。
+
 ## 原生 Linux 与 Docker Desktop 的差异（2026-11-26 在 Ubuntu 24.04 测试服务器上实测）
 
 - **compose 文件密钥的权限**：原生 Linux 上文件密钥与 `.generated/` 下的绑定挂载保留宿主属主与 0600/0700，非 root 容器用户读不到（Docker Desktop 不检查）。测试服务器上用不进 git 的 `docker` 包装脚本（`/opt/guling/bin/docker`，由 `/opt/guling/up.sh` 放到 PATH 最前），在每次 `docker compose` 前把 `.generated/` 下的文件改为所有人可读、把 `seaweedfs/tls` 与 `plugin-fixtures` 目录改为可进入；`.generated/` 本身保持 root 0700，宿主上的其他用户仍进不去。
