@@ -182,6 +182,13 @@ describe('NFR-SEC-001 授权矩阵（规格 019 AC9）', () => {
     expect(ok).toBe(true);
   });
 
+  it('server (guling_app) may insert every column of the session-creation insert (spec 054 sessions.model, migration 0053)', async () => {
+    // Keep in step with SessionStore.insert (repos-sessions.ts): one missing column grant fails every session creation.
+    const cols = ['id', 'tenant_id', 'space_id', 'member_id', 'instance_id', 'purpose', 'preset', 'preset_kind', 'preset_revision_id', 'preset_draft_id', 'preset_hash', 'preset_tools', 'preset_routes', 'expires_at', 'plugin_drafts', 'session_kind', 'parent_session_id', 'model'];
+    const rows = (await db.withOwner((tx) => tx.query<{ col: string; ok: boolean }>("select c as col, has_column_privilege('guling_app', 'sessions', c, 'INSERT') as ok from unnest($1::text[]) c", [cols]))).rows;
+    expect(rows.filter((r) => !r.ok).map((r) => r.col)).toEqual([]);
+  });
+
   it('RLS applies to the new roles: without a tenant context they read no tenant rows', async () => {
     expect((await dataPlane.withPlatform((tx) => tx.query('select id from members'))).rows).toEqual([]);
     expect((await gateway.withPlatform((tx) => tx.query('select name from model_catalog'))).rows).toEqual([]);
