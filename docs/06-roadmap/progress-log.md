@@ -2,6 +2,14 @@
 
 新条目写在最上面。每条：日期、步骤、做了什么、决策、偏离计划之处、阻塞。
 
+## 2026-11-26 · 原型期：DSH 插件原样运行的缺口补齐（规格 051 修订）与用户的两个 npm 插件
+
+- **结论**：用户发布在 npm 上的 `dsh-medical-pipeline@0.1.3`、`dsh-chronic-care-pipeline@0.2.1` 原样入库、装到 demo-hospital 全租户，本地栈中 doctor 与 admin 均跑通（流水线示例数据 8 阶段、五个结果标签、输出文件下载；慢病闭环跑到医生审核、全部通过后进入第 2 周期）。
+- **补齐**：插件写自身目录（每次启动新建的 overlay）；`ctx.connection`（古灵 connection 提供者，基础行 `guling-plugin-connection`）；XHR / EventSource / 下载 / 打开文档 / `conversation.composer.dock`；不支持的接口在面板中明示；沙箱 Python venv 与离线轮子仓；入库 ustar uid/gid 全 NUL；加载状态（插件页、试用卡）；创作草稿试用的磁贴；会话标题栏显示工作区；容器重建后的新会话不再因"重建"失败。
+- **决策 / 待用户确认**：NFR-SEC-010 修订——根包文件内容中的敏感命中可经平台包决定豁免，只在开发开关 `GULING_DEV_ROOT_SAMPLE_EXEMPTION=1` 下生效（缺省关）；两个 npm 插件的随包示例 CSV 需要它。
+- **安全审查一次**：无高；中 3 项（下载须确认、connection 只发布插件行的路由、NFR 放宽置于开关后）已改；低项 L1–L7、L9 已改，L8（全局读队列）与 L10（轮子仓说明、overlay 依赖宿主内核修补）记待办。
+- **阻塞**：本地栈上创作实例启动超时（personal start timeout，三次），未及查明原因即按用户要求停用本地 Docker；改在测试服务器复核。第 3 项（创作端到端）未完成。
+
 ## 2026-11-26 · 原型期：DSH 插件应用原样运行（规格 051）
 
 - **结论**：此前不能运行（工作台只有占位，ACP 组合没有 `dsh-host-webserver`，沙箱没有 Python）。现在为 DSH 写的插件的界面模块（`dsh.client`）在工作台的沙箱 iframe（不透明源、只 `allow-scripts`、`connect-src 'none'`）中原样执行，右侧"开始"页出现它的 guide 磁贴；界面经插件 Host 的 `ctx.webServer` 路由调用插件后端：工作台 → server（会话本人 + 实例 + 应用绑定，JSON 包络）→ 个人宿主 `app-http` → 沙箱主动拨出的应用隧道 → 沙箱回环上的 DSH Web 服务。个人 / 创作层插入 `dsh-host-webserver` 行（基础行，两版重新生成；规格 050 插件行允许清单不变）。沙箱根加 Debian python3 3.11.2（逐包固定）。
