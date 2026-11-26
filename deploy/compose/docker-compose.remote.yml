@@ -13,7 +13,26 @@ services:
     build:
       additional_contexts:
         trivy-dist: ${TRIVY_DIST_DIR:-/opt/guling/trivy-dist}
+    security_opt: !override ["no-new-privileges:true", "seccomp=./seccomp/runtime-personal.json", "apparmor=unconfined"]
   runtime-dsh-p2:
     build:
       additional_contexts:
         trivy-dist: ${TRIVY_DIST_DIR:-/opt/guling/trivy-dist}
+    security_opt: !override ["no-new-privileges:true", "seccomp=./seccomp/runtime-personal.json", "apparmor=unconfined"]
+  # AppArmor (user-approved 2026-11-26, option A): on native Ubuntu, Docker's docker-default profile denies the mounts
+  # that runsc and the personal launcher need (cgroup remount, the 0700 tmpfs over /run/secrets), so the sandbox
+  # self-checks fail closed and the personal hosts exit. The Docker Desktop VM used for local development has no
+  # AppArmor, so unconfined restores dev parity. Only the sandbox-hosting services; their seccomp profiles and
+  # capability sets are unchanged (the list repeats the base file's entries), and every other container keeps
+  # docker-default.
+  plugin-runner-t1: &runner-apparmor
+    security_opt: !override ["no-new-privileges:true", "seccomp=./seccomp/plugin-runner.json", "apparmor=unconfined"]
+  plugin-runner-t2: *runner-apparmor
+  plugin-runner-p1: *runner-apparmor
+  plugin-runner-p2: *runner-apparmor
+  data-runner-t1: *runner-apparmor
+  data-runner-t2: *runner-apparmor
+  runtime-dsh-pi: &personal-apparmor
+    security_opt: !override ["no-new-privileges:true", "seccomp=./seccomp/runtime-personal.json", "apparmor=unconfined"]
+  runtime-dsh-pn1: *personal-apparmor
+  runtime-dsh-prt: *personal-apparmor
