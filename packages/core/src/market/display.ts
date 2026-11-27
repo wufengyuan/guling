@@ -29,7 +29,9 @@ export function sanitizeMarkdown(input: string): string {
 export const validateSanitizedMarkdown = (text: string) => Buffer.byteLength(text) <= README_MAX_BYTES && sanitizeMarkdown(text) === text;
 
 const SVG_EL = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'title', 'desc', 'defs', 'lineargradient', 'radialgradient', 'stop']);
-const SVG_AT = new Set(['xmlns', 'viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'opacity', 'fill-opacity', 'stroke-opacity', 'fill-rule', 'clip-rule', 'transform', 'id', 'offset', 'stop-color', 'stop-opacity', 'gradientunits']);
+const SVG_AT = new Set(['xmlns', 'viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'opacity', 'fill-opacity', 'stroke-opacity', 'fill-rule', 'clip-rule', 'transform', 'id', 'offset', 'stop-color', 'stop-opacity', 'gradientunits',
+  // Inert accessibility attributes (DSH plugin icons use them, e.g. dsh-medical-anonymizer); values are still checked below.
+  'role', 'aria-label', 'aria-hidden']);
 
 /** PX-E11 SVG allowlist: problems found (empty = acceptable). Anything not understood is a problem; no repair. */
 export function checkSvg(text: string): string[] {

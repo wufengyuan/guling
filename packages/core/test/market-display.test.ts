@@ -57,6 +57,11 @@ describe('SVG', () => {
   it('REQ-PLG-004 合规 SVG 通过', () => {
     expect(checkSvg(ok)).toEqual([]);
   });
+  it('REQ-PLG-004 无障碍属性 role / aria-label / aria-hidden 允许，其值照样检查', () => {
+    expect(checkSvg('<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Synthetic icon"><rect aria-hidden="true" width="4" height="4"/></svg>')).toEqual([]);
+    expect(checkSvg('<svg xmlns="http://www.w3.org/2000/svg" aria-label="javascript:x()"/>')).toContain('value:aria-label');
+    expect(checkSvg('<svg xmlns="http://www.w3.org/2000/svg" aria-describedby="x"/>')).toContain('attribute:aria-describedby');
+  });
 });
 
 describe('PNG', () => {
