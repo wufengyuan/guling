@@ -56,6 +56,22 @@ for (const name of ['localStorage', 'sessionStorage']) {
   }
 }
 
+// ── crypto.randomUUID: only defined in secure contexts. On a plain-http deployment (http://<ip>:18180) unmodified DSH
+// plugin client code that calls it would throw; provide an RFC 4122 v4 implementation over getRandomValues (available
+// in every context), so plugins run unchanged. ──
+if (typeof (crypto as { randomUUID?: unknown }).randomUUID !== 'function') {
+  Object.defineProperty(crypto, 'randomUUID', {
+    configurable: true,
+    value: (): string => {
+      const b = crypto.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6]! & 0x0f) | 0x40;
+      b[8] = (b[8]! & 0x3f) | 0x80;
+      const h = Array.from(b, (x) => x.toString(16).padStart(2, '0'));
+      return `${h.slice(0, 4).join('')}-${h.slice(4, 6).join('')}-${h.slice(6, 8).join('')}-${h.slice(8, 10).join('')}-${h.slice(10).join('')}`;
+    },
+  });
+}
+
 // ── fetch: relative URLs go to the plugin's Host routes through the workbench; anything else fails like a network error ──
 const own = new URL(location.href).origin;
 const pending = new Map<number, { resolve: (r: Response) => void; reject: (e: unknown) => void }>();
