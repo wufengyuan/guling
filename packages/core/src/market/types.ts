@@ -4,7 +4,9 @@ export type MarketSource = 'platform' | 'tenant';
 export type VersionState = 'checking' | 'rejected' | 'needs-decision' | 'pending-review' | 'returned' | 'published' | 'withdrawn' | 'revoked';
 // `sensitive-root` (2026-11-26, NFR-SEC-010 revision): a root package's content hits became exemptible by a platform
 // decision, so a version rejected for them may be rechecked (its intake then asks for that decision).
-export const RETRYABLE_REJECT_CODES: readonly string[] = ['vulndb-unavailable', 'intake-timeout', 'intake-crash', 'reference-failed', 'intake-unavailable', 'sensitive-root'];
+export const RETRYABLE_REJECT_CODES: readonly string[] = ['vulndb-unavailable', 'intake-timeout', 'intake-crash', 'reference-failed', 'intake-unavailable', 'sensitive-root',
+  // The icon allowlist may widen between releases (2026-11-27: role / aria-*); a recheck reruns intake under the current rules.
+  'icon-unsafe'];
 /** States whose archives form the `name@version` comparison set (AC6). */
 export const COMPARISON_STATES: readonly VersionState[] = ['pending-review', 'needs-decision', 'published', 'withdrawn', 'revoked'];
 
