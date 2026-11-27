@@ -11,7 +11,8 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { gzipFixed, integrityOf, readArchive, tar } from '../../../packages/core/src/dsh-plugins/archive.ts';
+import { gzipFixed, integrityOf, readArchive, tar, untar } from '../../../packages/core/src/dsh-plugins/archive.ts';
+import { gunzipSync } from 'node:zlib';
 import { failureLine, forbiddenContent, forbiddenName, hooks, SNIFF_BYTES, packDraft, parsePackShape, PackError, walkPlugin } from '../sandbox/pack-draft.ts';
 
 const REPO = resolve(import.meta.dirname, '../../..');
@@ -189,8 +190,15 @@ describe('规格 043 AC7 打包沙箱脚本（单元）', () => {
     const w = workspace({ manifest: { name: '@guling-e2e/authored-echo', version: '1.0.0', files: ['index.js', 'skills/'], dependencies: {}, dsh: { bundle: { patch: './cordis.patch.yml' } } }, files: { 'index.js': 'x', 'skills/notes/SKILL.md': 'y', 'unlisted.csv': 'a,b', 'cordis.patch.yml': '[]' } });
     const root = readArchive(await pack(w.ws));
     expect(root.doc.packages).toHaveLength(1);
-    const glob = workspace({ manifest: { name: '@guling-e2e/g', version: '1.0.0', files: ['*.js'], dsh: { bundle: {} } } });
-    expect((await refused(pack(glob.ws))).code).toBe('pack-files-unsupported');
+    for (const files of [['*.js'], ['locale/**/*.json'], ['locale/*.{json,yml}'], ['locale/?.json'], ['!locale/*.json'], ['locale/*/x.json'], ['../*.json']]) {
+      const glob = workspace({ manifest: { name: '@guling-e2e/g', version: '1.0.0', files, dsh: { bundle: {} } } });
+      expect((await refused(pack(glob.ws))).code, files[0]).toBe('pack-files-unsupported');
+    }
+    // 2026-11-27: the DSH template's one wildcard form `<dir>/*<suffix>` (files directly in the directory only)
+    const tpl = workspace({ manifest: { name: '@guling-e2e/authored-echo', version: '1.0.0', files: ['index.js', 'cordis.patch.yml', 'locale/*.json'], dependencies: {}, dsh: { bundle: { patch: './cordis.patch.yml' } } }, files: { 'index.js': 'x', 'cordis.patch.yml': '[]', 'locale/en.json': '{}', 'locale/zh.json': '{}', 'locale/notes.txt': 'n', 'locale/deep/x.json': '{}' } });
+    const tplArchive = readArchive(await pack(tpl.ws));
+    const listed = untar(gunzipSync(tplArchive.files.get(`packages/${tplArchive.doc.packages[0]!.file}`)!)).map((e) => e.path).toSorted();
+    expect(listed).toEqual(['package/cordis.patch.yml', 'package/index.js', 'package/locale/en.json', 'package/locale/zh.json', 'package/package.json']);
     const notPlugin = workspace({ manifest: { name: '@guling-e2e/n', version: '1.0.0' } });
     expect((await refused(pack(notPlugin.ws))).code).toBe('pack-not-a-plugin');
     const proto = workspace();

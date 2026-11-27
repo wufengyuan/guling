@@ -93,20 +93,42 @@ export function forbiddenContent(head: Buffer): boolean {
 
 const always = (f: string) => f === 'package.json' || /^(readme|license|licence)(\.|$)/i.test(f);
 
-/** `files`: directory and file names only (an optional trailing `/`); any glob character refuses. */
+/**
+ * `files`: directory and file names (an optional trailing `/`), plus the one wildcard form of the DSH plugin templates,
+ * `<dir>/*<suffix>` (e.g. `locale/*.json`: the files directly in `<dir>` whose name ends with `<suffix>`). Any other glob
+ * character (`?`, `[`, `!`, `{`, a `*` elsewhere or twice) refuses.
+ */
+const DIR_STAR = /^([^*?[!{]+)\/\*([^*?[!{/]*)$/;
 export function filesRule(manifest: Record<string, unknown>): ((path: string) => boolean) | undefined {
   const list = manifest.files;
   if (list === undefined) return undefined;
   if (!Array.isArray(list) || list.length > 1000) throw new PackError('pack-files-unsupported');
   const names: string[] = [];
+  const stars: { dir: string; suffix: string }[] = [];
   for (const raw of list) {
     if (typeof raw !== 'string') throw new PackError('pack-files-unsupported');
-    if (/[*?[!{]/.test(raw)) throw new PackError('pack-files-unsupported', [raw.slice(0, ITEM_BYTES)]);
+    const refuse = () => new PackError('pack-files-unsupported', [raw.slice(0, ITEM_BYTES)]);
+    const star = DIR_STAR.exec(raw.replace(/^\.\//, ''));
+    if (star !== null) {
+      const dir = star[1]!;
+      const suffix = star[2]!;
+      if (dir.split('/').some(badSegment) || (suffix !== '' && (badSegment(suffix) || suffix.includes('/')))) throw refuse();
+      stars.push({ dir, suffix });
+      continue;
+    }
+    if (/[*?[!{]/.test(raw)) throw refuse();
     const p = raw.replace(/^\.\//, '').replace(/\/$/, '');
-    if (p === '' || p.split('/').some(badSegment)) throw new PackError('pack-files-unsupported', [raw.slice(0, ITEM_BYTES)]);
+    if (p === '' || p.split('/').some(badSegment)) throw refuse();
     names.push(p);
   }
-  return (path) => always(path) || names.some((n) => path === n || path.startsWith(`${n}/`));
+  return (path) =>
+    always(path) ||
+    names.some((n) => path === n || path.startsWith(`${n}/`)) ||
+    stars.some((s) => {
+      if (!path.startsWith(`${s.dir}/`)) return false;
+      const rest = path.slice(s.dir.length + 1);
+      return !rest.includes('/') && rest.length > s.suffix.length && rest.endsWith(s.suffix) && !rest.startsWith('.');
+    });
 }
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
