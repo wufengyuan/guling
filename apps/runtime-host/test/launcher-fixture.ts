@@ -90,7 +90,11 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
   const sys: LauncherSys = {
     mountTmpfs: (target) => void calls.mounts.push(target),
     umount: (target) => void calls.umounts.push(target),
-    mountOverlay: (lower, upper, work, target) => void calls.overlays.push({ lower, upper, work, target }),
+    mountOverlay: (lower, upper, work, target) => {
+      calls.overlays.push({ lower, upper, work, target });
+      // like the kernel: overlayfs leaves `<work>/work` behind with mode 000 (root-owned on a real host)
+      mkdirSync(join(work, 'work'), { mode: 0o000 });
+    },
     statfs: (path) => (calls.statfs.push(path), { usedBytes: 12_288 }),
     chownDir: (path, uid, mode) => {
       calls.chown.push({ path, uid, mode });

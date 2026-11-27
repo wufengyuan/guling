@@ -4,7 +4,7 @@
 // (`personalOciSpec`). It never creates, chowns, chmods or recursively deletes anything inside a directory the host
 // process can write (`up/`), and resolves every path it creates level by level with lstat.
 import type { ChildProcess } from 'node:child_process';
-import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
 import { AUX_SUFFIX, auxiliaryOciSpec, expectedPersonalCgroup, INTAKE_CORE_DIR, INTAKE_PATH, PACK_DRAFT_PATH, personalOciSpec, PREP_RUNNER_PATH, READ_FILE_PATH, SANDBOX_NODE, TRIVY_PATH, VIEW_REGISTRY_PATH, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
@@ -1172,6 +1172,7 @@ export class Launcher {
     inst.usesOverlays = false;
     if (chosen.length === 0) return out;
     await this.cfg.sys.fsops('mkdirs', data, PKG_RW_DIR, SANDBOX_UID);
+    this.clearOverlayWork(data);
     await this.cfg.sys.fsops('empty', join(data, PKG_RW_DIR), undefined, SANDBOX_UID);
     await this.cfg.sys.fsops('mkdirs', join(data, PKG_RW_DIR), chosen.flatMap((c) => [`${c.n}-u`, `${c.n}-w`]).join(','), SANDBOX_UID);
     safeRemove(join(this.dir(id), 'pw'));
@@ -1188,6 +1189,35 @@ export class Launcher {
     inst.overlaysFresh = true;
     inst.usesOverlays = true;
     return out;
+  }
+
+  /**
+   * The kernel creates `<n>-w/work` (and `index`) inside each overlay work directory as root with mode 000: fsops as uid
+   * 65534 cannot empty it, so every later start, stop or removal of the instance failed with `fsops empty failed`
+   * (test server 2026-11-27). Called only with every overlay unmounted and no sandbox running; the launcher (root)
+   * removes those entries itself, never following a link (lstat, then chmod of a real directory, then safeRemove).
+   */
+  private clearOverlayWork(data: string): void {
+    const rw = join(data, PKG_RW_DIR);
+    let names: string[];
+    try {
+      const st = lstatSync(rw);
+      if (!st.isDirectory()) return;
+      names = readdirSync(rw);
+    } catch {
+      return;
+    }
+    for (const n of names.filter((x) => x.endsWith('-w'))) {
+      const w = join(rw, n);
+      const st = lstatSync(w);
+      if (!st.isDirectory()) continue;
+      for (const k of readdirSync(w)) {
+        const e = join(w, k);
+        const es = lstatSync(e);
+        if (es.isDirectory()) chmodSync(e, 0o700);
+        safeRemove(e);
+      }
+    }
   }
 
   /** Security review L1: a target that fails to unmount stays recorded (false), so nothing is emptied under it. */
@@ -1342,6 +1372,7 @@ export class Launcher {
     const data = join(dir, 'data');
     if (!this.unmountPackageOverlays(inst)) throw new LauncherError('sandbox-unavailable', 'package overlay still mounted');
     if (inst?.mounted === true) {
+      this.clearOverlayWork(data);
       await this.cfg.sys.fsops('empty', data, undefined, SANDBOX_UID);
       this.cfg.sys.umount(data);
       inst.mounted = false;

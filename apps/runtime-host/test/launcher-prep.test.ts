@@ -170,6 +170,9 @@ describe('REQ-KER-011 准备与核对（规格 040 AC5）', () => {
     await r.launcher.start('pi-abc123', 2);
     await r.launcher.stop('pi-abc123', true);
     expect(await code(r.launcher.start('pi-abc123', 3))).toBe('generation-not-prepared');
+    // the kernel's mode-000 `<work>/work` never blocks a later removal (test server 2026-11-27: `fsops empty failed`)
+    expect(await r.launcher.stop('pi-abc123', false)).toEqual({ dataRetained: false });
+    expect(existsSync(join(inst, 'data'))).toBe(false);
     // no plugins (no node_modules in the generation): the read-only empty directory, no overlay
     const r2 = rig();
     await prepared(r2, 1);
