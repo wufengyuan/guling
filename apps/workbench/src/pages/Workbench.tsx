@@ -40,6 +40,7 @@ import { RevealProvider } from '../reveal/context.tsx';
 import { Landing } from '../shell/Landing.tsx';
 import { PluginTab, RightPanel, StartPage, type PanelTab, type PendingTile } from '../shell/RightPanel.tsx';
 import { usePluginApps } from '../plugin-apps/usePluginApps.tsx';
+import { appHostOf, canHostApps, decideOpen } from '../plugin-apps/open-plugin.ts';
 import { Sidebar } from '../shell/Sidebar.tsx';
 import { MAIN_MIN, PANEL_DEFAULT, PANEL_MIN, Splitter, usePanelWidth } from '../shell/Splitter.tsx';
 import { displayTitle } from '../text/sessionTitle.ts';
@@ -196,11 +197,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const mine = useMyPlugins(spaceId ?? '', spaceId !== undefined && (personal || startOpen));
   const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
   // Spec 051: DSH plugin apps (the plugins' own browser modules, in sandboxed frames) in the right panel.
-  // On the plugin detail page with no session open, the space's latest personal session lends its instance (its apps).
-  const lender = route.view === 'plugin' && session === undefined
-    ? (sessions.data ?? []).filter((s) => s.spaceId === spaceId && s.instanceClass === 'personal' && s.kind !== 'authoring' && s.status === 'active').toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
-    : undefined;
-  const appSessionId = lender?.id ?? sessionId;
+  // 2026-11-27: they run on the current session's instance when it can host them; otherwise (no session, the plugin
+  // detail page, an interrupted or shared-instance session) on the space's latest usable personal session; with none,
+  // opening a plugin starts one (DSH's instance is always there).
+  const appHost = appHostOf({ current: session, sessions: sessions.data ?? [], spaceId });
+  const appSessionId = appHost?.id;
+  const hostedHere = appHost !== undefined && appHost.id === sessionId;
   // DSH activates `immediately` client modules at start: with a personal session open the apps' modules run (hidden
   // probes) so composer decorations show and the start page's tiles are ready.
   // Spec 053 (DSH): in an authoring session the trials on their way show as tiles ("准备中…" / "更新中…" / the reason it
@@ -208,7 +210,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const restarts = timeline.notices.filter((n) => n.type === 'session.recovered');
   const lastRestartSeq = restarts.at(-1)?.seq ?? 0;
   const trialDrafts = authoringSession ? [...new Map([...timeline.drafts.values()].filter((d) => d.purpose === 'trial' && d.path !== undefined).toSorted((a, b) => a.seq - b.seq).map((d) => [d.path!, d])).values()] : [];
-  const apps = usePluginApps({ sessionId: appSessionId, enabled: personal || lender !== undefined, probing: startOpen || (personal && session !== undefined), onActivate: (key) => (setRightOpen(true), setTab(key)), revision: restarts.length, polling: trialDrafts.some((d) => d.state !== 'rejected' && lastRestartSeq < d.seq) });
+  const apps = usePluginApps({ sessionId: appSessionId, enabled: appSessionId !== undefined, probing: startOpen || hostedHere, hostStarting: appHost?.status === 'starting', onActivate: (key) => (setRightOpen(true), setTab(key)), revision: restarts.length, polling: trialDrafts.some((d) => d.state !== 'rejected' && lastRestartSeq < d.seq) });
   const pendingTiles: PendingTile[] = trialDrafts.flatMap((d): PendingTile[] => {
     const name = d.rootName ?? d.path!.split('/').at(-1)!;
     const live = apps.hasApp(name);
@@ -251,9 +253,37 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       setForking(false);
     }
   };
+  // 2026-11-27: a plugin with an app opened while no session can host it — a personal session is started for it first.
+  const [launch, setLaunch] = useState<{ packageName: string; title: string; error?: string }>();
+  const startHost = async (packageName: string, title: string) => {
+    if (spaceId === undefined || currentSpace === undefined) return;
+    setLaunch({ packageName, title });
+    setRightOpen(true);
+    setTab('launch');
+    const failed = (error: string) => setLaunch((cur) => (cur?.packageName === packageName ? { packageName, title, error } : cur));
+    try {
+      const created = await api.createSession(spaceId, currentSpace.defaultPurpose);
+      qc.setQueryData<Session[]>(['sessions'], (old) => [created, ...(old ?? []).filter((x) => x.id !== created.id)]);
+      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      if (!canHostApps(created)) failed('新会话不在你的个人实例上运行，无法打开插件界面');
+    } catch (e) {
+      failed(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+  // Once a host session is there, the waiting launch opens the app (its tab shows "正在启动插件…" until it is listed).
+  useEffect(() => {
+    if (launch === undefined || launch.error !== undefined || appSessionId === undefined) return;
+    apps.openApp(launch.packageName, launch.title);
+    setLaunch(undefined);
+    // apps.openApp is bound to this render's host session
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [launch, appSessionId]);
+  /** Opens a plugin known to have an app: on the host session's instance, or after starting one. */
+  const openPluginApp = (packageName: string, title: string) => (appHost === undefined ? void startHost(packageName, title) : apps.openApp(packageName, title));
   const openPlugin = (p: MyPlugin) => {
     const title = p.title ?? p.packageName;
-    if (apps.hasApp(p.packageName)) return apps.openApp(p.packageName, title);
+    const d = decideOpen({ plugin: p, live: apps.hasApp(p.packageName), host: appHost });
+    if (d.kind !== 'static') return openPluginApp(p.packageName, title);
     setPluginTabs((list) => (list.some((x) => x.installId === p.installId) ? list : [...list, p]));
     setRightOpen(true);
     setTab(`plugin:${p.installId}`);
@@ -336,6 +366,25 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         : <PluginTab plugin={p} {...(personal ? { onOpenSkill: openSkill } : {})} onDetail={() => go({ view: 'plugin', source: p.source as 'platform' | 'tenant', entryId: p.entryId })} />,
     })),
     ...apps.tabs,
+    ...(launch === undefined
+      ? []
+      : [{
+          key: 'launch',
+          label: launch.title,
+          closable: true,
+          content: launch.error === undefined ? (
+            <div className="gl-meta" data-testid="plugin-app-starting">
+              正在启动插件…（正在为插件启动你的个人实例，首次可能需要一两分钟）
+            </div>
+          ) : (
+            <div className="gl-placeholder" data-testid="plugin-app-start-error">
+              <div>插件启动失败：{launch.error}</div>
+              <Button size="small" style={{ marginTop: 8 }} onClick={() => void startHost(launch.packageName, launch.title)} data-testid="plugin-app-retry">
+                重试
+              </Button>
+            </div>
+          ),
+        }]),
     ...(startOpen
       ? [{
           key: 'start',
@@ -366,6 +415,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       onActive={setTab}
       onCloseTab={(key) => {
         if (key === 'start') setStartOpen(false);
+        else if (key === 'launch') setLaunch(undefined);
         else if (apps.isAppTab(key)) apps.close(key);
         else setPluginTabs((list) => list.filter((p) => `plugin:${p.installId}` !== key));
         if (tab === key) setTab('todos');
@@ -565,10 +615,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         canInstallData={me.member.tenantRoles.includes('tenant_admin')}
         canOpen={apps.hasApp}
         {...(forkFrom === undefined ? {} : { onModify: (packageName: string) => void modifyPlugin(packageName) })}
-        onOpen={(packageName, title) => {
-          if (lender !== undefined) setSessionId(lender.id);
-          apps.openApp(packageName, title);
-        }}
+        onOpen={openPluginApp}
       />
     );
   } else if (session) {
@@ -650,7 +697,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
               setTab('evidence');
             }}
             titles={titles}
-            composerDock={apps.docks}
+            composerDock={hostedHere ? apps.docks : null}
             trace={convTab === 'trace'}
             hideDomainOnlyNotice={domainOnly}
             {...(authoringSession ? { welcome: zh.authoring.welcome } : {})}

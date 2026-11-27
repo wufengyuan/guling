@@ -8,6 +8,7 @@ import { ApiError } from '../api/client.ts';
 import { market, type EntryDetail, type InstallImpact, type InstallScope, type MyPlugins } from '../api/market.ts';
 import { SafeMarkdown } from '../components/SafeMarkdown.tsx';
 import { zh } from '../i18n/zh.ts';
+import { hasBrowserModule } from '../plugin-apps/open-plugin.ts';
 import { ImpactNotice, RestartControl } from './common.tsx';
 import { DataBadge, useMyPlugins } from './PluginsPage.tsx';
 
@@ -149,7 +150,8 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
   spaceId: string;
   onBack(): void;
   canInstallData?: boolean;
-  /** Spec 051: whether the session's instance has this plugin's app (root package name); `onOpen` opens it on the right. */
+  /** Spec 051: whether the session's instance has this plugin's app (root package name); `onOpen` opens it on the right
+   * (also offered for any installed plugin with a browser module: opening it starts what it needs, 2026-11-27). */
   canOpen?: (packageName: string) => boolean;
   onOpen?: (packageName: string, title: string) => void;
   /** Spec 053: "修改此插件" (an installed plugin, with a personal session to take the installed version from). */
@@ -221,7 +223,7 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
               {T.install}
             </Button>
           )
-        ) : installed !== undefined && onOpen !== undefined && canOpen?.(e.packageName) === true ? (
+        ) : installed !== undefined && onOpen !== undefined && (hasBrowserModule(installed) || canOpen?.(e.packageName) === true) ? (
           <Button type="primary" size="large" onClick={() => onOpen(e.packageName, installed.title ?? e.title)} data-testid="detail-open">
             {T.open}
           </Button>

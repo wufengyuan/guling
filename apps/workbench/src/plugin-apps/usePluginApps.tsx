@@ -5,10 +5,12 @@
 // plugin detail page's "打开") renders the app directly: a probe frame learns its entries, then the first guide entry
 // (else the first left-panel entry) is rendered — the plugin's live panel, as DSH opens it.
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useState, type ReactNode } from 'react';
+import { Button } from 'antd';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { pluginApps } from '../api/plugin-apps.ts';
 import { svgDataUrl, type DockEntry, type FrameView, type GuideTile, type PanelEntry } from '../plugin-frame/protocol.ts';
 import { PluginAppFrame } from './PluginAppFrame.tsx';
+import { appPanelState } from './open-plugin.ts';
 
 export interface AppTile {
   key: string;
@@ -46,9 +48,21 @@ export function defaultView(r: { guide: GuideTile[]; panels: PanelEntry[] }): Fr
   return p === undefined ? undefined : { slot: 'main', id: p.id };
 }
 
-export function usePluginApps(o: { sessionId: string | undefined; enabled: boolean; probing: boolean; onActivate(key: string): void; revision?: number; /** Spec 053: a trial is on its way — poll the list. */ polling?: boolean }) {
+export function usePluginApps(o: {
+  sessionId: string | undefined;
+  enabled: boolean;
+  probing: boolean;
+  onActivate(key: string): void;
+  revision?: number;
+  /** Spec 053: a trial is on its way — poll the list. */
+  polling?: boolean;
+  /** The host session is still starting (its instance is not ready): an app tab waits instead of saying it is missing. */
+  hostStarting?: boolean;
+}) {
   const rev = o.revision ?? 0;
-  const list = useQuery({ queryKey: ['plugin-apps', o.sessionId, rev], queryFn: () => pluginApps.list(o.sessionId!), enabled: o.enabled && o.sessionId !== undefined, staleTime: 15_000, refetchInterval: o.polling === true ? 8_000 : false, retry: false, meta: { quiet: true } });
+  // An app tab waiting for its app (the instance still starting) polls the list until the app shows up.
+  const [waiting, setWaiting] = useState(false);
+  const list = useQuery({ queryKey: ['plugin-apps', o.sessionId, rev, o.hostStarting === true], queryFn: () => pluginApps.list(o.sessionId!), enabled: o.enabled && o.sessionId !== undefined, staleTime: 15_000, refetchInterval: o.polling === true || waiting ? 5_000 : false, retry: false, meta: { quiet: true } });
   // State belongs to one session: another session starts from empty state (derived, not reset in an effect).
   const [state, setState] = useState<SessionState>({ sessionId: o.sessionId, registered: {}, failed: {}, open: [] });
   const cur = state.sessionId === o.sessionId ? ((state.revision ?? 0) === rev ? state : { ...state, revision: rev, registered: {}, failed: {} }) : { sessionId: o.sessionId, revision: rev, registered: {}, failed: {}, open: [] };
@@ -99,6 +113,7 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
         ));
 
   const tiled = new Set(tiles.map((t) => t.appId));
+  const appIds = new Set(apps.map((a) => a.id));
   /** The live frame of an app view; `view === null`: the app's default view (probed first). */
   const frame = (key: string, appId: string, title: string, view: FrameView | null): ReactNode => {
     if (sessionId === undefined) return null;
@@ -108,6 +123,9 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
     };
     let shown = view;
     if (shown === null) {
+      // 2026-11-27: before the host's app list has this app — starting, failed (with 重试) or not loaded — never the static card.
+      const wait = appPanelState({ hostStarting: o.hostStarting === true, listStatus: list.status, ...(list.error instanceof Error ? { listError: list.error.message } : {}), fetching: list.isFetching, listed: appIds.has(appId) });
+      if (wait.kind !== 'ready') return <AppWaiting state={wait} onRetry={() => void list.refetch()} onWaiting={setWaiting} />;
       const r = registered[appId];
       if (failed[appId] !== undefined) return <div className="gl-placeholder" data-testid="plugin-app-failed">插件界面加载失败：{failed[appId]}</div>;
       if (r === undefined) {
@@ -143,7 +161,6 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
             <PluginAppFrame key={`dock:${sessionId}:${rev}:${a.id}:${d.id}`} sessionId={sessionId} appId={a.id} title={`${a.title} · 装饰`} view={{ slot: 'dock', id: d.id }} compact />
           )),
         ).slice(0, 8); // security review L7: at most 8 decoration frames in all
-  const appIds = new Set(apps.map((a) => a.id));
   /** Opens a plugin's app in a tab of its own (default view). */
   const openApp = (appId: string, title: string) => {
     const key = autoKey(appId);
@@ -170,6 +187,24 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
     appFrame: (packageName: string, title: string) => frame(autoKey(packageName), packageName, title, null),
     close: (key: string) => update((x) => ({ open: x.open.filter((t) => t.key !== key) })),
   };
+}
+
+/** An app tab before its app is listed: "正在启动插件…" (polling), or the reason with 重试. */
+function AppWaiting({ state, onRetry, onWaiting }: { state: Exclude<ReturnType<typeof appPanelState>, { kind: 'ready' }>; onRetry(): void; onWaiting(on: boolean): void }) {
+  const starting = state.kind === 'starting';
+  useEffect(() => {
+    onWaiting(starting);
+    return () => onWaiting(false);
+  }, [starting, onWaiting]);
+  if (starting) return <div className="gl-meta" data-testid="plugin-app-starting">正在启动插件…</div>;
+  return (
+    <div className="gl-placeholder" data-testid={state.kind === 'error' ? 'plugin-app-list-error' : 'plugin-app-missing'}>
+      <div>{state.kind === 'error' ? `插件界面暂时打不开：${state.message}` : '个人实例中还没有加载这个插件的界面。如果刚安装或更新了插件，请在「插件」页重启实例后再试。'}</div>
+      <Button size="small" style={{ marginTop: 8 }} onClick={onRetry} data-testid="plugin-app-retry">
+        重试
+      </Button>
+    </div>
+  );
 }
 
 export const tileIcon = (svg: string | undefined) => (svg === undefined ? undefined : svgDataUrl(svg));
