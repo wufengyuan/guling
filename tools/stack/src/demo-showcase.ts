@@ -50,13 +50,17 @@ const PLUGINS: { fixture: string; title: string; description: string }[] = [
 ];
 const DOCTOR_PLUGIN = 'wb-demo';
 /** Plugin apps installed at tenant scope (root package names in the platform market). */
-const TENANT_APPS = ['@guling-fixture/dsh-pipeline-demo', 'dsh-chronic-care-team', 'dsh-medical-pipeline', 'dsh-chronic-care-pipeline'];
+const TENANT_APPS = ['@guling-fixture/dsh-pipeline-demo', 'dsh-chronic-care-team', 'dsh-medical-pipeline', 'dsh-chronic-care-pipeline', 'dsh-medical-anonymizer'];
 /** The community DSH plugin app (downloaded directory; packed only) and its market entry. */
 const EXT_APP = { dir: '.tmp/dsh-plugins-ext/flying-ovaltine_chronic-care-workbench', title: '慢病健康管理专家团（社区插件）', description: '社区 DSH 插件应用（原样入库）：慢病健康管理专家团的右侧面板' };
 /** The user's DSH plugins on npm (run unchanged: Python backend, `ctx.connection` RPC; spec 051 revision 2026-11-26). */
 const NPM_APPS = [
   { spec: 'dsh-medical-pipeline@0.1.3', title: '医疗数据治理流水线', description: 'DSH 插件（npm 原样入库）：医疗数据采集治理自动化流水线与数据工厂可视化，Python 后端' },
   { spec: 'dsh-chronic-care-pipeline@0.2.1', title: '基层慢病全周期管理闭环', description: 'DSH 插件（npm 原样入库）：基层慢病随访、复核、预警与转诊的闭环运行，Python 后端' },
+  // Third-party (wld007). Its sensitive-data hits are the identifier rules themselves (regex constants, comments and
+  // changelog examples in lib/*.js, vendor/xlsx.mjs, cordis.patch.yml, CHANGELOG.md); it bundles no sample data.
+  // Without a configured model it runs the deterministic rules only (the sandbox has no network).
+  { spec: 'dsh-medical-anonymizer@0.11.9', title: '医疗数据脱敏', description: 'DSH 插件（npm 原样入库）：批量医疗数据匿名化——确定性标识符规则、稳定假名替换、K 匿名效果评估与审计报告；未配置模型时只运行规则层', exemptReason: '插件源码中的识别规则与示例值（正则常量、注释、更新记录），非真实数据；只豁免该版本文件内容中的命中' },
 ];
 const NPM_REGISTRY = process.env.DEMO_NPM_REGISTRY ?? 'https://registry.npmjs.org/';
 const NPM_APP_CACHE = '.tmp/dsh-plugins-ext/npm-archives';
@@ -303,7 +307,7 @@ async function main(): Promise<void> {
     try {
       const { bytes, sha256, records: appRecords, registry } = await packCached(app.spec);
       await admin('POST', '/api/platform/market/registry-records', { registry, records: appRecords });
-      await publishArchive(bytes, sha256, parseSpec(app.spec).name, app.title, app.description, '插件作者随包发布的示例数据文件（README 声明为程序生成的虚构数据）；只豁免该版本文件内容中的命中');
+      await publishArchive(bytes, sha256, parseSpec(app.spec).name, app.title, app.description, app.exemptReason ?? '插件作者随包发布的示例数据文件（README 声明为程序生成的虚构数据）；只豁免该版本文件内容中的命中');
     } catch (error) {
       log(`npm 插件 ${app.title} 未就绪：${(error as Error).message}`);
     }

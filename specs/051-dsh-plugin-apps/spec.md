@@ -96,3 +96,9 @@ runtime-host：POST /instances/{id}/app-http  ── 取一条空闲隧道连接
 6. 会话标题栏显示会话所在的工作区（空间）名。
 
 验证：单元（启动器 overlay、OCI 只允许 overlay 读写、connection 提供者、框架协议、入库 uid/gid 与根包豁免、加载状态）；本地栈 demo-hospital 浏览器验证两个 npm 插件。剩余：Typert `ctx.remote`、静态资源路由、流式 RPC / WebSocket、真正的 SSE 流式（P1）；离线轮子仓之外的 Python 依赖（P1）。
+
+### 2026-11-27 修订（原型期；第三方 npm 插件 `dsh-medical-anonymizer@0.11.9` 原样运行）
+
+1. **`connection.admit(req)` / `requestRejection(req)`**：插件自己注册 `webServer` 路由并逐个请求调用 `ctx.connection.admit` 时（该插件的 `/medical-anonymizer` 通道），插件行得到浏览器 peer（与 `rpc.handle` 通道同等对待：浏览器只能经应用隧道到达回环，隧道由 server 为会话本人打开）；DSH 包（`@deepseek-ai/*`）与以文件 URL 加载的古灵垫片、归属不明的上下文仍为 403；`admitConnection` 与带 `upgrade` 的 `requestRejection`（WebSocket）仍一律 403。**安全审查 2026-11-27 M1（记为 P1）**：提供者分不清隧道请求与沙箱内本地请求——沙箱内任何进程（含智能体的本地 bash、MCP 服务器、插件后端）都能以"浏览器用户"身份调用这些路由，插件以 `admit` 做的"仅用户可调用"检查在古灵中不成立（例：该插件的 `start` 接受请求中的模型端点）。影响受沙箱网络约束（只有回环与固定中继，出域只经网关）且同属成员自己的信任域；在插件配置持久化（见 3）落地前须以隧道标记头或独立 uid / 网络命名空间区分。
+2. **设置页槽位 `settings.section`**（`@deepseek-ai/dsh-client-ui-settings` 声明的槽位契约）：框架上报设置页条目，"开始"页另加"<名称> · 设置"磁贴，打开即在右侧标签中渲染该组件（属性 `close` 为空操作）；`settings.section.icon` 接受不显示。
+3. 未做（P1）：插件配置持久化——DSH 的 `configEditor` 写 profile 补丁层，古灵的 profile 只读且每次启动重建，插件页"保存"会报错；插件经古灵模型网关调用模型（沙箱内的模型回环端点要实例凭据，插件只从自己的配置取 API Key）；`uiWorkspace.pickDirectory` 目录选择器（插件退回到手填路径）；Host 侧以本机程序打开文件（`xdg-open`，Word 报告只能经工作区导出取得）；以真实 cordis 上下文测试 admit 的归属判断（安全审查 L2）；标题清洗补齐 U+061C、U+2028/2029、U+2060–2064、U+FEFF 与按码点截断（L4，原有问题）。

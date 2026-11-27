@@ -190,13 +190,23 @@ export class GulingConnection {
     return owner.effect(() => () => undefined, `guling-connection: ${channel} rpc interceptor (not exposed)`);
   }
 
-  /** DSH's browser authentication and API peers (launch token, cookies, WebSocket upgrades) are never offered. */
+  /**
+   * A plugin that registers its own `webServer` route and admits each request itself (`connection.admit(req)`, as
+   * dsh-medical-anonymizer does) gets the browser peer, exactly as its `rpc.handle` channels are served: from a browser,
+   * this loopback server is reachable only through Guling's app tunnel, opened for the session's own member after the
+   * server's checks (spec 051). It does NOT tell a tunnel request from a sandbox-local one: every process in the sandbox
+   * (the agent's local bash, MCP servers, plugin backends — the member's own trust domain, no network beyond the fixed
+   * relays) reaches the same routes, as it already does for `rpc.handle` channels (security review 2026-11-27 M1, P1).
+   * DSH packages (`@deepseek-ai/*`), Guling's `file:` shims and contexts of unknown owner are refused as before, so no
+   * kernel route is opened this way. DSH's launch token, cookies and API peers are never offered; WebSocket upgrades
+   * (`admitConnection`, and `requestRejection` of a request carrying `upgrade`) stay refused.
+   */
   admit() {
-    return { rejection: 403 };
+    return mayPublish(this.ctx) ? { peer: this.browserPeer } : { rejection: 403 };
   }
 
-  requestRejection() {
-    return 403;
+  requestRejection(request) {
+    return mayPublish(this.ctx) && request?.headers?.upgrade === undefined ? undefined : 403;
   }
 
   admitConnection() {

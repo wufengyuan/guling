@@ -49,7 +49,7 @@ export function PluginAppFrame(props: {
   hidden?: boolean;
   /** A composer decoration (`dock` view): sized by the frame's own `resize` reports, no failure banner. */
   compact?: boolean;
-  onRegistered?: (r: { guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[] }) => void;
+  onRegistered?: (r: { guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[]; settings?: PanelEntry[] }) => void;
   onOpenTab?: (kind: string, params?: unknown) => void;
   onFailed?: (message: string) => void;
 }) {
@@ -86,7 +86,7 @@ export function PluginAppFrame(props: {
             p.onFailed?.(message);
           },
         );
-      } else if (m.t === 'registered') p.onRegistered?.({ guide: m.guide, panels: m.panels, ...(m.docks === undefined ? {} : { docks: m.docks }) });
+      } else if (m.t === 'registered') p.onRegistered?.({ guide: m.guide, panels: m.panels, ...(m.docks === undefined ? {} : { docks: m.docks }), ...(m.settings === undefined ? {} : { settings: m.settings }) });
       else if (m.t === 'resize') setSize({ w: m.w, h: m.h });
       else if (m.t === 'failed') {
         setFailed(m.message);

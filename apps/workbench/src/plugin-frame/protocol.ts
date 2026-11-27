@@ -10,7 +10,8 @@ export const ICON_SVG_MAX = 20_000;
 export const FRAME_DOC_MAX = 32 * 1024 * 1024;
 
 /** `dock`: a `conversation.composer.dock` registration (DSH Creator's decoration template), shown next to the composer. */
-export type FrameView = { slot: 'tab'; kind: string; params?: unknown } | { slot: 'main'; id: string } | { slot: 'dock'; id: string };
+/** `settings`: a `settings.section` registration (DSH's settings page contract, `@deepseek-ai/dsh-client-ui-settings`). */
+export type FrameView = { slot: 'tab'; kind: string; params?: unknown } | { slot: 'main'; id: string } | { slot: 'dock'; id: string } | { slot: 'settings'; id: string };
 export interface DockEntry {
   id: string;
   order: number;
@@ -43,7 +44,7 @@ export type ParentToFrame =
 
 export type FrameToParent =
   | { t: 'ready' }
-  | { t: 'registered'; guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[] }
+  | { t: 'registered'; guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[]; settings?: PanelEntry[] }
   /** The rendered size of a `dock` view (the workbench clamps it to DOCK_MAX). */
   | { t: 'resize'; w: number; h: number }
   | { t: 'fetch'; id: number; method: string; path: string; headers: Record<string, string>; body: ArrayBuffer | null }
@@ -109,7 +110,15 @@ export function parseFrameMessage(data: unknown): FrameToParent | undefined {
         if (!isObj(d) || typeof d.id !== 'string' || !KIND.test(d.id)) continue;
         docks.push({ id: d.id, order: typeof d.order === 'number' && Number.isFinite(d.order) ? d.order : 0 });
       }
-      return { t: 'registered', guide, panels, ...(docks.length > 0 ? { docks } : {}) };
+      // `settings.section` pages (id, label, order; no icon): opened as the plugin's settings tab.
+      const settings: PanelEntry[] = [];
+      for (const p of Array.isArray(data.settings) ? data.settings.slice(0, 8) : []) {
+        if (!isObj(p) || typeof p.id !== 'string' || !KIND.test(p.id) || settings.some((x) => x.id === p.id)) continue;
+        const label = text(p.label, 60);
+        if (label === undefined || label === '') continue;
+        settings.push({ id: p.id, label, order: typeof p.order === 'number' && Number.isFinite(p.order) ? p.order : 0 });
+      }
+      return { t: 'registered', guide, panels, ...(docks.length > 0 ? { docks } : {}), ...(settings.length > 0 ? { settings } : {}) };
     }
     case 'resize': {
       if (typeof data.w !== 'number' || typeof data.h !== 'number' || !Number.isFinite(data.w) || !Number.isFinite(data.h)) return undefined;

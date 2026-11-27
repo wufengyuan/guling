@@ -30,7 +30,7 @@ interface SessionState {
   sessionId: string | undefined;
   /** Spec 053: the instance's restart count seen (a restart reloads every module: registrations start over). */
   revision?: number;
-  registered: Record<string, { guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[] }>;
+  registered: Record<string, { guide: GuideTile[]; panels: PanelEntry[]; docks?: DockEntry[]; settings?: PanelEntry[] }>;
   failed: Record<string, string>;
   open: OpenTab[];
 }
@@ -67,7 +67,9 @@ export function usePluginApps(o: { sessionId: string | undefined; enabled: boole
     if (r === undefined) return [];
     const guide = r.guide.toSorted((x, y) => x.order - y.order).map((g): AppTile => ({ key: tileKey(a.id, { slot: 'tab', kind: g.kind }), appId: a.id, title: g.title, ...(g.description ? { description: g.description } : {}), ...(g.iconSvg ? { iconSvg: g.iconSvg } : {}), view: { slot: 'tab', kind: g.kind } }));
     const panels = r.panels.toSorted((x, y) => x.order - y.order).map((p): AppTile => ({ key: tileKey(a.id, { slot: 'main', id: p.id }), appId: a.id, title: p.label, ...(p.iconSvg ? { iconSvg: p.iconSvg } : {}), view: { slot: 'main', id: p.id } }));
-    return [...guide, ...panels];
+    // DSH settings pages (`settings.section`): one tile each, "<label> · 设置".
+    const settings = (r.settings ?? []).toSorted((x, y) => x.order - y.order).map((p): AppTile => ({ key: tileKey(a.id, { slot: 'settings', id: p.id }), appId: a.id, title: `${p.label} · 设置`, description: '插件设置', view: { slot: 'settings', id: p.id } }));
+    return [...guide, ...panels, ...settings];
   });
 
   const openView = useCallback(

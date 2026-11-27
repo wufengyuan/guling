@@ -566,9 +566,12 @@ function report(): void {
   }
   // DSH Creator's decoration template: `conversation.composer.dock` (rendered by the workbench next to the composer).
   const docks: DockEntry[] = slots.filter((x) => x.name === 'conversation.composer.dock').map((x) => ({ id: String(x.opts.id ?? x.opts.key ?? ''), order: typeof x.opts.order === 'number' ? x.opts.order : 0 })).filter((d) => d.id !== '');
-  post({ t: 'registered', guide, panels, ...(docks.length > 0 ? { docks } : {}) });
+  // DSH's settings pages (`settings.section`, the slot contract of @deepseek-ai/dsh-client-ui-settings): opened by the
+  // workbench as the plugin's settings tab. The navigation icon (`settings.section.icon`) has no seat there.
+  const settings: PanelEntry[] = slots.filter((x) => x.name === 'settings.section').map((x) => ({ id: String(x.opts.id ?? ''), label: call(x.opts.label) ?? String(x.opts.id ?? ''), order: typeof x.opts.order === 'number' ? x.opts.order : 0 })).filter((x) => x.id !== '');
+  post({ t: 'registered', guide, panels, ...(docks.length > 0 ? { docks } : {}), ...(settings.length > 0 ? { settings } : {}) });
   // Other slots a module registered are not hosted by Guling: say so once (the start page still lists the plugin).
-  const hosted = new Set(['main', 'sidebar.panellist', 'sidebar.right.pane.tab', 'conversation.composer.dock']);
+  const hosted = new Set(['main', 'sidebar.panellist', 'sidebar.right.pane.tab', 'conversation.composer.dock', 'settings.section', 'settings.section.icon']);
   for (const x of slots) if (!hosted.has(x.name)) post({ t: 'unsupported', api: `界面槽位 ${x.name}` });
 }
 
@@ -600,6 +603,9 @@ function render(): void {
     document.documentElement.classList.add('gl-dock');
     const el = document.getElementById('root')!;
     new ResizeObserver(() => post({ t: 'resize', w: el.scrollWidth, h: el.scrollHeight })).observe(el);
+  } else if (view.slot === 'settings') {
+    const id = view.id;
+    reg = slots.find((s) => s.name === 'settings.section' && s.opts.id === id);
   } else {
     const id = view.id;
     reg = slots.find((s) => s.name === 'main' && (s.opts.key === id || s.opts.id === id));
@@ -611,7 +617,8 @@ function render(): void {
     return;
   }
   const ns = typeof reg?.opts.locale === 'string' ? reg.opts.locale : undefined;
-  const props = { useTabInfo: () => tabInfo, t: (k: string, v?: Record<string, unknown>) => translate(ns, k, v), actions: (tabInfo as { tab?: { actions?: unknown } } | undefined)?.tab?.actions };
+  // `close`: a settings section's one shell affordance (SettingsSectionOwnerProps); the tab stays open in Guling.
+  const props = { useTabInfo: () => tabInfo, t: (k: string, v?: Record<string, unknown>) => translate(ns, k, v), actions: (tabInfo as { tab?: { actions?: unknown } } | undefined)?.tab?.actions, close: () => undefined };
   root.render(React.createElement(Boundary, null, React.createElement(Body, props)));
 }
 

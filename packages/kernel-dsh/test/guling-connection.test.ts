@@ -97,7 +97,30 @@ describe('规格 051 修订：古灵 connection 服务', () => {
     expect((await call(base, '/api/terminal.open', 'terminal.open', {})).status).toBe(404);
     expect(dispatched).toBe(false);
     expect(conn.admitConnection()).toEqual({ rejection: 403 });
-    expect(conn.admit()).toEqual({ rejection: 403 });
+    const kernel = Object.create(conn, { ctx: { value: { fiber: { entry: { options: { name: '@deepseek-ai/dsh-host-frontend-static' } } } } } }) as typeof conn & { requestRejection: () => unknown };
+    expect(kernel.admit()).toEqual({ rejection: 403 });
+    expect(kernel.requestRejection()).toBe(403);
+    const unknown = Object.create(conn, { ctx: { value: { fiber: undefined } } }) as typeof conn;
+    expect(unknown.admit()).toEqual({ rejection: 403 });
+  });
+
+  it('REQ-PLG-001 插件自己注册 webServer 路由并逐个 admit（dsh-medical-anonymizer 形态）：插件行得到浏览器 peer，内核包仍被拒', async () => {
+    const h = fakeHost();
+    apply(h.ctx, {});
+    const conn = h.services.get('connection') as { admit: (r: unknown) => { peer?: { principal: unknown }; rejection?: number }; requestRejection: (r: unknown) => unknown; admitConnection: () => unknown };
+    // A plugin's sub-context (its `ctx.inject(['connection', 'webServer'], …)` callback): the owner is found up the fibers.
+    const pluginCtx = { fiber: { parent: { fiber: { entry: { options: { name: 'dsh-medical-anonymizer' } } } } } };
+    const asPlugin = Object.create(conn, { ctx: { value: pluginCtx } }) as typeof conn;
+    const admission = asPlugin.admit({ headers: {} });
+    expect(admission.rejection).toBeUndefined();
+    expect(admission.peer?.principal).toEqual({ kind: 'owner' });
+    expect(asPlugin.requestRejection({ headers: {} })).toBeUndefined();
+    // WebSocket upgrades are still refused, for plugins too.
+    expect(asPlugin.admitConnection()).toEqual({ rejection: 403 });
+    expect(asPlugin.requestRejection({ headers: { upgrade: 'websocket' } })).toBe(403);
+    // A route loaded by file URL (Guling's own shims) is not a plugin row either.
+    const shim = Object.create(conn, { ctx: { value: { fiber: { entry: { options: { name: 'file:///opt/guling/dsh/guling-connection.mjs' } } } } } }) as typeof conn;
+    expect(shim.admit({ headers: {} })).toEqual({ rejection: 403 });
   });
 
   it('REQ-PLG-001 rpc.handle 的通道按 client-request 信封调用处理函数；方法与端点不符、非 JSON 被拒', async () => {
