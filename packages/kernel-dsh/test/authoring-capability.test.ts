@@ -83,8 +83,12 @@ describe('规格 043 AC6 plugin_manager 的参数解析', () => {
     expect(parse({ action: 'install_bundle', target: 'file:./echo' })).toEqual({ kind: 'local-dir', path: './echo', base: 'process-cwd' });
     expect(parse({ action: 'install_bundle', target: 'link:echo' })).toEqual({ kind: 'local-dir', path: 'echo', base: 'process-cwd' });
     expect(parse({ action: 'install_bundle', target: '~/echo' })).toEqual({ kind: 'local-dir', path: '~/echo', base: 'process-cwd' });
+    // pnpm alias form `<name>@file:<dir>` (2026-11-27: what the agent wrote for an absolute workspace directory)
+    expect(parse({ action: 'install_bundle', target: '@local/bmi-calc@file:/ws/t/m/i/authoring/bmi-calc' })).toEqual({ kind: 'local-dir', path: '/ws/t/m/i/authoring/bmi-calc', base: '/' });
+    expect(parse({ action: 'install_bundle', target: 'echo@link:/ws/echo' })).toEqual({ kind: 'local-dir', path: '/ws/echo', base: '/' });
+    expect(parse({ action: 'install_bundle', target: 'echo@file:./echo' })).toEqual({ kind: 'local-dir', path: './echo', base: 'process-cwd' });
     expect(parse({ action: 'install_bundle', target: '.hidden/echo' })).toEqual({ kind: 'local-dir', path: '.hidden/echo', base: 'process-cwd' });
-    for (const target of ['echo', '@guling-e2e/authored-echo@1.0.0', 'git+https://example.invalid/x.git', 'https://example.invalid/x.tgz', 'github:org/repo']) {
+    for (const target of ['echo', '@guling-e2e/authored-echo@1.0.0', 'git+https://example.invalid/x.git', 'https://example.invalid/x.tgz', 'github:org/repo', 'echo@npm:other@1.0.0', 'Echo@file:/ws/echo', 'a@b@file:/ws/echo']) {
       expect(parse({ action: 'install_bundle', target }), target).toEqual({ kind: 'other', reason: 'not-local-dir' });
     }
     for (const action of ['set_plugin', 'set_bundle', 'remove_bundle', 'list_version_exemptions', 'set_version_exemption']) {

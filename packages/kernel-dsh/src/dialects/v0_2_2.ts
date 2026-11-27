@@ -236,6 +236,8 @@ const PACK_SHAPE = { bundleKey: ['dsh', 'bundle'] } as const;
  */
 const READ_ONLY_ACTIONS = new Set(['list_plugins', 'list_bundles']);
 
+/** A package-name alias directly before a `file:` / `link:` spec (npm name rules, lower case, optional scope). */
+const ALIAS_LOCAL = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*@(?=(?:file|link):)/;
 export function parseInstallTargetV0_2_2(input: unknown): InstallTarget {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return { kind: 'other', reason: 'unparseable' };
   const { action, target } = input as { action?: unknown; target?: unknown };
@@ -247,10 +249,13 @@ export function parseInstallTargetV0_2_2(input: unknown): InstallTarget {
   // Kernel review L2: pnpm also takes local directories as `file:` / `link:` specs; their absolute form is a local
   // directory (base `/`), every relative form (`./`, `../`, `~/`, a leading-dot name) resolves against DSH's own start
   // directory or HOME (`process-cwd`: always outside the workspace).
-  const local = /^(?:file|link):/.exec(target) === null ? target : target.slice(target.indexOf(':') + 1);
+  // pnpm's alias form `<name>@file:<dir>` / `<name>@link:<dir>` (written by the Creator skill's agents in practice): the
+  // alias is dropped and the directory judged as above; any other `<name>@<spec>` stays a registry spec.
+  const spec = target.replace(ALIAS_LOCAL, '');
+  const local = /^(?:file|link):/.exec(spec) === null ? spec : spec.slice(spec.indexOf(':') + 1);
   if (local.startsWith('/')) return { kind: 'local-dir', path: local, base: '/' };
   if (local === '.' || local === '..' || local === '~' || local.startsWith('./') || local.startsWith('../') || local.startsWith('~/') || (local.startsWith('.') && local.length > 1)) return { kind: 'local-dir', path: local, base: 'process-cwd' };
-  if (local !== target) return { kind: 'local-dir', path: local, base: 'process-cwd' };
+  if (local !== spec) return { kind: 'local-dir', path: local, base: 'process-cwd' };
   return { kind: 'other', reason: 'not-local-dir' };
 }
 
