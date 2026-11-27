@@ -5,7 +5,7 @@ import { INTL_AUDIT_ALGS, verifyAuditChain, type AuditRow, type AuditSink, type 
 import { authorize, can, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import { classifyModelDomain } from './model-domain.ts';
-import { assertNotProviderManaged } from './model-provider-rules.ts';
+import { assertNotMemberReserved, assertNotProviderManaged } from './model-provider-rules.ts';
 import type { Purpose } from './sessions.ts';
 
 export interface SpaceConfig {
@@ -369,6 +369,7 @@ export class ConsoleService {
     if (entry.name === 'guling-default') throw new DomainError('invalid', '模型名 guling-default 为平台保留');
     // Spec 054: `tp-` backends are tenant providers, kept by ModelProviderService only.
     assertNotProviderManaged(entry, 'change');
+    assertNotMemberReserved(entry);
     if (this.backends !== undefined) {
       // Spec 022 AC1: only a backend the deployment configured.
       if (!this.backends.has(entry.backend)) throw new DomainError('invalid', `部署未配置后端 ${entry.backend.slice(0, 32)}`, { publicCode: 'unknown-backend' });

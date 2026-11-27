@@ -284,7 +284,11 @@ export interface SessionConfig {
    * Builds the kernel profile for a space (model gateway, models…): the space routes ∪ the routes of the space's active
    * presets, plus `extraRoutes` (a trial draft's routes, spec 036 4.4).
    */
-  profileFor(tenantId: string, spaceId: string, extraRoutes?: readonly string[]): Promise<KernelProfile>;
+  /**
+   * `memberId` (spec 054, 2026-11-27): the member's own provider models are added — only for that member's personal
+   * instance (never a shared or trial instance).
+   */
+  profileFor(tenantId: string, spaceId: string, extraRoutes?: readonly string[], memberId?: string): Promise<KernelProfile>;
   /** Space kernel version (defaults to the support matrix production version). */
   kernelVersionFor(tenantId: string, spaceId: string): Promise<string>;
   /** The data plane's tool bus endpoint mounted into every session (spec 010); none in core unit tests. */
@@ -561,9 +565,10 @@ export class SessionService {
     if ((s.presetKind === 'draft' || (s.pluginDrafts ?? null) !== null) && !holdsPresetAuthor(p, s.spaceId)) return 'trial-author-lost';
     if (s.presetKind === 'published' && s.presetRevisionId && this.presets !== undefined && (await this.presets.endRequested(s.tenantId, s.presetRevisionId))) return 'preset-retired';
     await this.credentials.revokeSession(s.tenantId, s.id);
-    const profile = await this.config.profileFor(s.tenantId, s.spaceId);
-    let workingDirectory: string;
     const personalCfg = typeof this.config.personal === 'object' && personalHostClass(this.pool.instanceClassOf(s.instanceId)) ? this.config.personal : undefined;
+    // Spec 054 (2026-11-27, security review L3): a personal session's profile holds its member's own models, as at creation.
+    const profile = await this.config.profileFor(s.tenantId, s.spaceId, [], personalCfg !== undefined && s.kind !== 'authoring' ? s.memberId : undefined);
+    let workingDirectory: string;
     const personalWs = personalCfg?.workspace();
     const workspaceSvc = personalWs?.workspace ?? this.workspace;
     let personalExtra: InstructionFile[] = [];
@@ -793,11 +798,11 @@ export class SessionService {
     const trial = plan?.kind === 'draft' || pluginDrafts !== null;
     const kernelVersion = await this.config.kernelVersionFor(p.tenantId, input.spaceId);
     const draftRoutes = plan?.kind === 'draft' ? [plan.content.routes.orchestrator, plan.content.routes.executor].filter((r): r is string => r !== undefined) : [];
-    const profile = await this.config.profileFor(p.tenantId, input.spaceId, draftRoutes);
+    const personalCfg = trial ? undefined : this.config.personal;
+    const profile = await this.config.profileFor(p.tenantId, input.spaceId, draftRoutes, typeof personalCfg === 'object' ? p.memberId : undefined);
     let workingDirectory: string;
     let presetHash: Buffer | undefined;
     let model: string | undefined;
-    const personalCfg = trial ? undefined : this.config.personal;
     if (personalCfg === 'unavailable') throw new DomainError('unavailable', '个人实例暂不可用，请稍后再试', { publicCode: 'personal-unavailable' });
     // Spec 039 design 3.4: personal instances get their instruction files through the host (no shared volume).
     const personalWs = personalCfg?.workspace();

@@ -6,15 +6,16 @@ import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, can, type Principal } from './authz.ts';
 import { possiblyEgress, type ModelCatalogStore, type ModelEntry } from './console.ts';
 import { DomainError } from './errors.ts';
-import { CONTROL, ID_BASE, MAX_PROVIDER_MODELS, MODEL_NAME, overrideKeyName, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, isProviderBackend, providerBackend, providerKeyRef, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
+import { CONTROL, ID_BASE, MAX_PROVIDER_MODELS, MEMBER_PROVIDER_ID, MEMBER_PROVIDER_PREFIX, MODEL_NAME, isMemberBackend, memberBackend, memberKeyName, memberModelName, overrideKeyName, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, isProviderBackend, providerBackend, providerKeyRef, providerModelName, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
 
-export { DEFAULT_BASE_URL, MAX_PROVIDER_MODELS, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, assertNotProviderManaged, isProviderBackend, providerBackend, providerKeyRef, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
+export { DEFAULT_BASE_URL, MAX_PROVIDER_MODELS, MEMBER_PROVIDER_ID, MEMBER_PROVIDER_PREFIX, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, assertNotMemberReserved, assertNotProviderManaged, isMemberBackend, isMemberKeyRef, isProviderBackend, memberBackend, memberKeyName, memberKeyRef, memberModelName, memberProviderIdOf, providerBackend, providerKeyRef, providerModelName, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
 
-/** The catalog name of a provider model: `<id>.<model>` lower-cased, other characters as `-`, at most 64 characters. */
-export function providerModelName(id: string, backendModel: string): string {
-  const tail = backendModel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').replace(/-+$/, '');
-  return `${id}.${tail}`.slice(0, 64).replace(/[^a-z0-9]+$/, '');
+/** 2026-11-27: the catalog name of a model added to a platform row — the backend model name, normalised (no prefix). */
+export function platformModelName(backendModel: string): string {
+  return backendModel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').replace(/-+$/, '').slice(0, 64).replace(/[^a-z0-9]+$/, '');
 }
+/** 2026-11-27: at most this many own providers per member. */
+export const MAX_MEMBER_PROVIDERS = 20;
 
 /** 8–4096 characters, no whitespace or control characters (the `secrets:model-key` rule, relaxed in length). */
 export const apiKeyOk = (v: unknown): v is string => typeof v === 'string' && v.length >= 8 && v.length <= 4096 && !/[\s\p{Cc}\p{Cf}]/u.test(v);
@@ -61,6 +62,31 @@ export interface ModelProviderStore {
   backendKeys(tenantId: string): Promise<string[]>;
   /** Records (or re-versions) the tenant's key override of a deployment backend. */
   setBackendKey(tenantId: string, backend: string, by: string): Promise<void>;
+  /** 2026-11-27: catalog models added to platform rows in 设置 › 模型 (usable in every space, like provider models). */
+  platformModels(tenantId: string): Promise<string[]>;
+  addPlatformModel(tenantId: string, name: string, by: string): Promise<void>;
+  removePlatformModel(tenantId: string, name: string): Promise<void>;
+}
+/** 2026-11-27: a member's own provider (only that member sees, manages and uses it; the key is in OpenBao only). */
+export interface MemberProviderRecord {
+  id: string;
+  memberId: string;
+  kind: ProviderKind;
+  displayName: string;
+  baseUrl: string;
+  /** Backend model names. */
+  models: string[];
+  keyVersion: number;
+  updatedAt: Date;
+}
+/** Every method is scoped to (tenant, member): another member's row is never returned or changed. */
+export interface MemberProviderStore {
+  list(tenantId: string, memberId: string): Promise<MemberProviderRecord[]>;
+  /** `for update` inside the caller's transaction. */
+  lock(tenantId: string, memberId: string, id: string): Promise<MemberProviderRecord | undefined>;
+  insert(tenantId: string, memberId: string, r: { id: string; kind: ProviderKind; displayName: string; baseUrl: string; models: string[] }): Promise<MemberProviderRecord>;
+  update(tenantId: string, memberId: string, id: string, patch: { displayName?: string; baseUrl?: string; models?: string[]; bumpKey?: boolean }): Promise<MemberProviderRecord>;
+  remove(tenantId: string, memberId: string, id: string): Promise<void>;
 }
 /** OpenBao `kv/guling/<tenant>/models/<name>` (field `apiKey`): write and delete only — never read. Errors never carry the key. */
 export interface ProviderKeyStore {
@@ -76,18 +102,26 @@ export interface ProviderProbeResult {
 /** The model gateway's internal `/internal/providers` (the only component on the egress network). */
 export interface ProviderProbe {
   models(tenantId: string, providerId: string): Promise<ProviderProbeResult>;
-  test(tenantId: string, model: string): Promise<ProviderProbeResult>;
+  /** `memberId` (2026-11-27): required for a member's own model (`mp-…`); the gateway checks it owns the model. */
+  test(tenantId: string, model: string, memberId?: string): Promise<ProviderProbeResult>;
+  /** 2026-11-27: GET {base}/models of a platform row, through one of its catalog models (deployment URL and key). */
+  backendModels(tenantId: string, model: string): Promise<ProviderProbeResult>;
+  /** 2026-11-27: GET {base}/models of a member's own provider (the gateway checks the owner). */
+  memberModels(tenantId: string, providerId: string, memberId: string): Promise<ProviderProbeResult>;
 }
 
 export interface ProviderModelView {
   name: string;
   backendModel: string;
   egress: boolean;
+  /** Platform rows: added in 设置 › 模型 (the admin may remove it there). */
+  custom?: boolean;
 }
 export interface ProviderView {
   key: string;
   id?: string;
-  source: 'tenant' | 'platform';
+  /** `personal` (2026-11-27): the caller's own provider, usable only by the caller. */
+  source: 'tenant' | 'platform' | 'personal';
   kind?: ProviderKind;
   displayName: string;
   baseUrl?: string;
@@ -101,16 +135,21 @@ export interface ProviderView {
 }
 export interface ProvidersView {
   canManage: boolean;
+  /** 2026-11-27: the caller may add own providers (workbench, with a space). */
+  canAddPersonal?: boolean;
   providers: ProviderView[];
   defaultModel: string | null;
   spaceDefault?: string;
 }
 
 const RESULT_CODE = /^[a-z][a-z0-9-]{1,39}$/;
+const BACKEND = /^[a-z][a-z0-9-]{1,31}$/;
+const randomProviderId = () => [...globalThis.crypto.getRandomValues(new Uint8Array(8))].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 const notFound = () => new DomainError('not-found', '模型提供商不存在', { publicCode: 'not-found' });
 const invalid = (message: string) => new DomainError('invalid', message, { publicCode: 'provider-invalid' });
 const keyStoreUnavailable = () => new DomainError('unavailable', '密钥服务暂不可用，未保存；请稍后重试，持续出现请联系运维检查 OpenBao', { publicCode: 'credential-store-unavailable' });
 const probeUnavailable = () => new DomainError('unavailable', '模型网关暂不可用，请稍后重试', { publicCode: 'provider-gateway-unavailable' });
+const keyRequired = () => new DomainError('invalid', '修改了 Base URL 的主机，请同时重新填写 API 密钥', { publicCode: 'provider-key-required' });
 const auditFailed = () => new DomainError('unavailable', '审计暂不可用，操作未生效', { publicCode: 'audit-unavailable' });
 const originOf = (url: string) => {
   try {
@@ -136,6 +175,10 @@ export interface ModelProviderDeps {
   keys?: ProviderKeyStore;
   /** Absent (no gateway internal URL): discovery and tests answer 503. */
   probe?: ProviderProbe;
+  /** 2026-11-27: members' own providers. Absent: nobody can add one (the view says so). */
+  members?: MemberProviderStore;
+  /** Random provider ids (tests pass a fixed sequence). */
+  newId?: () => string;
   tenancy: { assertCanEnterSpace(p: Principal, spaceId: string): Promise<unknown>; spacesOf(tenantId: string): Promise<{ id: string; name: string }[]> };
   /** The models a session of the space may use (its kernel profile) and the space default. */
   available(tenantId: string, spaceId: string): Promise<{ ids: string[]; spaceDefault: string }>;
@@ -174,7 +217,17 @@ export class ModelProviderService {
       await this.d.tenancy.assertCanEnterSpace(p, spaceId);
       available = await this.d.available(p.tenantId, spaceId);
     } else if (!canManage) throw new DomainError('invalid', '请指定空间', { publicCode: 'invalid' });
-    const [catalog, providers, statuses, defaultModel, overrides] = await Promise.all([this.d.catalog.list(p.tenantId), this.d.store.list(p.tenantId), this.d.store.statuses(p.tenantId), this.d.store.defaultModel(p.tenantId, p.memberId), canManage ? this.d.store.backendKeys(p.tenantId) : Promise.resolve([] as string[])]);
+    const [catalog, providers, statuses, defaultModel, overrides, added, own] = await Promise.all([
+      this.d.catalog.list(p.tenantId),
+      this.d.store.list(p.tenantId),
+      this.d.store.statuses(p.tenantId),
+      this.d.store.defaultModel(p.tenantId, p.memberId),
+      canManage ? this.d.store.backendKeys(p.tenantId) : Promise.resolve([] as string[]),
+      this.d.store.platformModels(p.tenantId),
+      // 2026-11-27: the caller's own providers, in the workbench (with a space) only — never another member's.
+      spaceId !== undefined && this.d.members !== undefined ? this.d.members.list(p.tenantId, p.memberId) : Promise.resolve([] as MemberProviderRecord[]),
+    ]);
+    const custom = new Set(added);
     const status = new Map(statuses.map((s) => [s.provider, s]));
     const statusOf = (key: string): ProviderView['status'] => {
       const s = status.get(key);
@@ -182,8 +235,12 @@ export class ModelProviderService {
     };
     // Members see only what their space's sessions may use; admins see everything of the tenant.
     const visible = (m: ModelEntry) => canManage || available === undefined || available.ids.includes(m.name);
-    const modelView = (m: ModelEntry): ProviderModelView => ({ name: m.name, backendModel: m.backendModel, egress: isProviderBackend(m.backend) || possiblyEgress(m, this.d.backends) });
+    const modelView = (m: ModelEntry): ProviderModelView => ({ name: m.name, backendModel: m.backendModel, egress: isProviderBackend(m.backend) || possiblyEgress(m, this.d.backends), ...(custom.has(m.name) ? { custom: true } : {}) });
     const out: ProviderView[] = [];
+    for (const r of own) {
+      const key = memberBackend(r.id);
+      out.push({ key, id: r.id, source: 'personal', kind: r.kind, displayName: r.displayName, baseUrl: r.baseUrl, models: r.models.map((bm) => ({ name: memberModelName(r.id, bm), backendModel: bm, egress: true })), status: statusOf(key), updatedAt: r.updatedAt.toISOString() });
+    }
     for (const r of providers) {
       const key = providerBackend(r.id);
       const models = catalog.filter((m) => m.backend === key && visible(m)).map(modelView);
@@ -195,7 +252,7 @@ export class ModelProviderService {
     for (const [backend, rows] of [...platform].toSorted((a, b) => a[0].localeCompare(b[0]))) {
       out.push({ key: backend, source: 'platform', displayName: platformProviderLabel(backend, rows.map((m) => m.backendModel)), models: rows.map(modelView), status: statusOf(backend), ...(canManage ? { keyEditable: this.keyEditable(backend), keyOverridden: overrides.includes(backend) } : {}) });
     }
-    return { canManage, providers: out, defaultModel: defaultModel ?? null, ...(available === undefined ? {} : { spaceDefault: available.spaceDefault }) };
+    return { canManage, canAddPersonal: spaceId !== undefined && this.d.members !== undefined, providers: out, defaultModel: defaultModel ?? null, ...(available === undefined ? {} : { spaceDefault: available.spaceDefault }) };
   }
 
   private checkModels(models: unknown): string[] {
@@ -264,7 +321,9 @@ export class ModelProviderService {
     return spaces.map((x) => x.id);
   }
 
-  async create(p: Principal, input: { kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+  async create(p: Principal, input: { scope?: unknown; kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+    if (input.scope === 'personal') return this.createPersonal(p, input);
+    if (input.scope !== undefined && input.scope !== 'tenant') throw invalid('范围必须是 tenant 或 personal');
     authorize(p, 'model.manage');
     if (typeof input.kind !== 'string' || !(PROVIDER_KINDS as readonly string[]).includes(input.kind)) throw invalid('类型必须是 OpenAI 兼容、Anthropic 兼容或 DeepSeek');
     const kind = input.kind as ProviderKind;
@@ -297,6 +356,175 @@ export class ModelProviderService {
     return this.one(p, created.id);
   }
 
+  // ── 2026-11-27: members' own providers (`mp-<id>`): any member, only their own, usable only by them ──
+
+  private membersOrUnavailable(): MemberProviderStore {
+    if (this.d.members === undefined) throw new DomainError('unavailable', '暂不能添加个人模型提供商', { publicCode: 'provider-gateway-unavailable' });
+    return this.d.members;
+  }
+
+  /** The caller's own provider by key, or 404 (another member's row is indistinguishable from a missing one). */
+  private async ownProvider(p: Principal, key: string): Promise<MemberProviderRecord> {
+    const id = key.slice(MEMBER_PROVIDER_PREFIX.length);
+    if (!MEMBER_PROVIDER_ID.test(id)) throw notFound();
+    const row = (await this.membersOrUnavailable().list(p.tenantId, p.memberId)).find((r) => r.id === id);
+    if (row === undefined) throw notFound();
+    return row;
+  }
+
+  private memberModels(id: string, models: string[]): void {
+    const names = new Map<string, string>();
+    for (const bm of models) {
+      const name = memberModelName(id, bm);
+      if (!MODEL_NAME.test(name)) throw invalid(`模型名 ${bm.slice(0, 64)} 无法转为模型名`);
+      if (names.has(name) && names.get(name) !== bm) throw invalid(`模型 ${bm.slice(0, 64)} 与 ${names.get(name)!.slice(0, 64)} 的名称相同`);
+      names.set(name, bm);
+    }
+  }
+
+  private personalView(r: MemberProviderRecord, status: ProviderView['status']): ProviderView {
+    const key = memberBackend(r.id);
+    return { key, id: r.id, source: 'personal', kind: r.kind, displayName: r.displayName, baseUrl: r.baseUrl, models: r.models.map((bm) => ({ name: memberModelName(r.id, bm), backendModel: bm, egress: true })), status, updatedAt: r.updatedAt.toISOString() };
+  }
+
+  private async createPersonal(p: Principal, input: { kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown }): Promise<ProviderView> {
+    const members = this.membersOrUnavailable();
+    if (typeof input.kind !== 'string' || !(PROVIDER_KINDS as readonly string[]).includes(input.kind)) throw invalid('类型必须是 OpenAI 兼容、Anthropic 兼容或 DeepSeek');
+    const kind = input.kind as ProviderKind;
+    const displayName = this.checkName(input.displayName);
+    const baseUrl = this.checkUrl(input.baseUrl);
+    if (!apiKeyOk(input.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
+    const apiKey = input.apiKey;
+    const models = this.checkModels(input.models);
+    const keys = this.d.keys;
+    if (keys === undefined) throw keyStoreUnavailable();
+    if ((await members.list(p.tenantId, p.memberId)).length >= MAX_MEMBER_PROVIDERS) throw invalid(`每人最多 ${MAX_MEMBER_PROVIDERS} 个个人模型提供商`);
+    const id = (this.d.newId ?? randomProviderId)();
+    if (!MEMBER_PROVIDER_ID.test(id)) throw invalid('提供商 id 无效');
+    this.memberModels(id, models);
+    const created = await this.tx.inTenant(p.tenantId, async () => {
+      // Security review L5: counted again inside the transaction.
+      if ((await members.list(p.tenantId, p.memberId)).length >= MAX_MEMBER_PROVIDERS) throw invalid(`每人最多 ${MAX_MEMBER_PROVIDERS} 个个人模型提供商`);
+      const row = await members.insert(p.tenantId, p.memberId, { id, kind, displayName, baseUrl, models });
+      await this.record(p, 'model-provider.created', memberBackend(id), { scope: 'member', id, kind, displayName, host: hostOf(baseUrl), models: models.length });
+      // Last: a failed write rolls the provider row and the audit back. The key never leaves this call.
+      try {
+        await keys.write(p.tenantId, memberKeyName(id), apiKey);
+      } catch {
+        throw keyStoreUnavailable();
+      }
+      return row;
+    });
+    this.log({ event: 'model-provider.created', tenantId: p.tenantId, provider: memberBackend(created.id), scope: 'member' });
+    return this.personalView(created, { state: 'untested' });
+  }
+
+  private async updatePersonal(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown }): Promise<ProviderView> {
+    const members = this.membersOrUnavailable();
+    const current = await this.ownProvider(p, key);
+    const id = current.id;
+    const displayName = patch.displayName === undefined ? undefined : this.checkName(patch.displayName);
+    const baseUrl = patch.baseUrl === undefined ? undefined : this.checkUrl(patch.baseUrl);
+    const rekey = patch.apiKey !== undefined && patch.apiKey !== '';
+    if (rekey && !apiKeyOk(patch.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
+    const models = patch.models === undefined ? undefined : this.checkModels(patch.models);
+    if (models !== undefined) this.memberModels(id, models);
+    const keys = this.d.keys;
+    if (rekey && keys === undefined) throw keyStoreUnavailable();
+    if (baseUrl !== undefined && originOf(baseUrl) !== originOf(current.baseUrl) && !rekey) throw keyRequired();
+    const updated = await this.tx.inTenant(p.tenantId, async () => {
+      const before = await members.lock(p.tenantId, p.memberId, id);
+      if (before === undefined) throw notFound();
+      if (baseUrl !== undefined && originOf(baseUrl) !== originOf(before.baseUrl) && !rekey) throw keyRequired();
+      const row = await members.update(p.tenantId, p.memberId, id, { ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { baseUrl }), ...(models === undefined ? {} : { models }), ...(rekey ? { bumpKey: true } : {}) });
+      if (baseUrl !== undefined || rekey) await this.d.store.removeStatus(p.tenantId, key);
+      await this.record(p, 'model-provider.updated', key, { scope: 'member', id, ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { host: hostOf(baseUrl) }), keyChanged: rekey, ...(models === undefined ? {} : { models: models.length }) }, { displayName: before.displayName, host: hostOf(before.baseUrl), models: before.models.length });
+      if (rekey) {
+        try {
+          await keys!.write(p.tenantId, memberKeyName(id), patch.apiKey as string);
+        } catch {
+          throw keyStoreUnavailable();
+        }
+      }
+      return row;
+    });
+    this.log({ event: 'model-provider.updated', tenantId: p.tenantId, provider: key, scope: 'member' });
+    const status = (await this.d.store.statuses(p.tenantId)).find((s) => s.provider === key);
+    return this.personalView(updated, status === undefined ? { state: 'untested' } : { state: status.ok ? 'ok' : 'failed', code: status.code, model: status.model, testedAt: status.testedAt.toISOString() });
+  }
+
+  private async removePersonal(p: Principal, key: string): Promise<void> {
+    const members = this.membersOrUnavailable();
+    const { id } = await this.ownProvider(p, key);
+    const keys = this.d.keys;
+    if (keys === undefined) throw keyStoreUnavailable();
+    await this.tx.inTenant(p.tenantId, async () => {
+      const before = await members.lock(p.tenantId, p.memberId, id);
+      if (before === undefined) throw notFound();
+      await this.d.store.removeStatus(p.tenantId, key);
+      await members.remove(p.tenantId, p.memberId, id);
+      // The member's default model of this provider would no longer resolve: back to the space default.
+      if ((await this.d.store.defaultModel(p.tenantId, p.memberId))?.startsWith(`${key}.`) === true) await this.d.store.setDefaultModel(p.tenantId, p.memberId, null);
+      await this.record(p, 'model-provider.deleted', key, { scope: 'member', id }, { kind: before.kind, displayName: before.displayName, host: hostOf(before.baseUrl) });
+      try {
+        await keys.remove(p.tenantId, memberKeyName(id));
+      } catch {
+        throw keyStoreUnavailable();
+      }
+    });
+    this.log({ event: 'model-provider.deleted', tenantId: p.tenantId, provider: key, scope: 'member' });
+  }
+
+  private async discoverPersonal(p: Principal, key: string): Promise<{ ok: boolean; code: string; models: string[] }> {
+    const row = await this.ownProvider(p, key);
+    if (!(await this.d.catalog.getEgress(p.tenantId))) return { ok: false, code: 'egress-off', models: [] };
+    if (this.d.probe === undefined) throw probeUnavailable();
+    await this.tx.inTenant(p.tenantId, () => this.record(p, 'model-provider.discovered', key, { scope: 'member', id: row.id, host: hostOf(row.baseUrl) }));
+    let r: ProviderProbeResult;
+    try {
+      r = await this.d.probe.memberModels(p.tenantId, row.id, p.memberId);
+    } catch {
+      throw probeUnavailable();
+    }
+    return this.discovered(r);
+  }
+
+  private discovered(r: ProviderProbeResult): { ok: boolean; code: string; models: string[] } {
+    const models = r.ok && Array.isArray(r.models) ? r.models.filter(modelIdOk).slice(0, 500) : [];
+    return { ok: r.ok, code: RESULT_CODE.test(r.code) ? r.code : 'bad-response', models };
+  }
+
+  private async testPersonal(p: Principal, key: string, model?: string): Promise<ProviderView['status']> {
+    const row = await this.ownProvider(p, key);
+    const names = row.models.map((bm) => memberModelName(row.id, bm));
+    if (names.length === 0) throw invalid('请先为该提供商添加模型');
+    const target = model === undefined ? names[0]! : names.find((n) => n === model);
+    if (target === undefined) throw invalid('该模型不属于此提供商');
+    return this.runTest(p, key, target, true, { scope: 'member' }, p.memberId);
+  }
+
+  /** Audit → probe → status and audit together (shared by every row kind; spec 054 security review L1). */
+  private async runTest(p: Principal, key: string, target: string, egress: boolean, extra: Record<string, unknown>, memberId?: string): Promise<ProviderView['status']> {
+    let r: ProviderProbeResult;
+    if (egress && !(await this.d.catalog.getEgress(p.tenantId))) r = { ok: false, code: 'egress-off' };
+    else {
+      if (this.d.probe === undefined) throw probeUnavailable();
+      await this.tx.inTenant(p.tenantId, () => this.record(p, 'model-provider.test-requested', key, { ...extra, model: target }));
+      try {
+        r = await this.d.probe.test(p.tenantId, target, memberId);
+      } catch {
+        throw probeUnavailable();
+      }
+    }
+    const code = RESULT_CODE.test(r.code) ? r.code : 'bad-response';
+    const saved = await this.tx.inTenant(p.tenantId, async () => {
+      const s = await this.d.store.setStatus(p.tenantId, { provider: key, ok: r.ok, code, model: target }, p.memberId);
+      await this.record(p, 'model-provider.tested', key, { ...extra, model: target, ok: r.ok, code, ...(r.ms === undefined ? {} : { ms: r.ms }) });
+      return s;
+    });
+    return { state: saved.ok ? 'ok' : 'failed', code: saved.code, model: saved.model, testedAt: saved.testedAt.toISOString() };
+  }
+
   /** A deployment backend whose key is the tenant's (`auth: tenant`): its tenant admin may set the key (write-only). */
   private keyEditable(backend: string): boolean {
     return !isProviderBackend(backend) && this.d.backends?.get(backend)?.auth === 'tenant';
@@ -307,30 +535,88 @@ export class ModelProviderService {
    * uses it in place of the catalog key_ref from the next request on (versioned). `auth: platform` keys are the platform
    * admin's (`pnpm secrets:platform`, read by the gateway at start-up) and are refused here.
    */
-  private async overrideKey(p: Principal, backend: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown }): Promise<ProviderView> {
-    if (!/^[a-z][a-z0-9-]{1,31}$/.test(backend) || !(await this.d.catalog.list(p.tenantId)).some((m) => m.backend === backend)) throw notFound();
-    if (!this.keyEditable(backend)) throw new DomainError('invalid', '该平台提供商的密钥由平台管理员配置，不能在此修改', { publicCode: 'provider-managed' });
-    if (patch.displayName !== undefined || patch.baseUrl !== undefined || patch.models !== undefined) throw new DomainError('invalid', '平台提供的模型只能修改本单位使用的 API 密钥', { publicCode: 'provider-managed' });
-    if (!apiKeyOk(patch.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
+  private async overrideKey(p: Principal, backend: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+    const rows = BACKEND.test(backend) ? (await this.d.catalog.list(p.tenantId)).filter((m) => m.backend === backend) : [];
+    if (rows.length === 0) throw notFound();
+    if (patch.displayName !== undefined || patch.baseUrl !== undefined) throw new DomainError('invalid', '平台提供的模型只能修改本单位使用的 API 密钥与添加的模型', { publicCode: 'provider-managed' });
+    const rekey = patch.apiKey !== undefined && patch.apiKey !== '';
+    if (rekey && !this.keyEditable(backend)) throw new DomainError('invalid', '该平台提供商的密钥由平台管理员配置，不能在此修改', { publicCode: 'provider-managed' });
+    if (rekey && !apiKeyOk(patch.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
+    if (!rekey && patch.models === undefined) throw invalid(this.keyEditable(backend) ? 'API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符' : '没有要保存的修改');
+    // Security review 2026-11-27 M2: only a backend whose key is the tenant's (`auth: tenant`) — never new models on the
+    // platform's own key.
+    if (patch.models !== undefined && !this.keyEditable(backend)) throw new DomainError('invalid', '该平台提供商的模型由平台管理员配置，不能在此添加', { publicCode: 'provider-managed' });
+    const models = patch.models === undefined ? undefined : this.checkModels(patch.models);
     const keys = this.d.keys;
-    if (keys === undefined) throw keyStoreUnavailable();
+    if (rekey && keys === undefined) throw keyStoreUnavailable();
+    // 2026-11-27: models added here run on the same backend with the same key (the tenant's override when set).
+    const plan = models === undefined ? undefined : await this.planPlatformModels(p, backend, rows, models);
+    const affected = plan === undefined || plan.add.length === 0 || !plan.egress ? [] : await this.confirmSpaces(p, plan.add.length, patch.confirmEgress);
     await this.tx.inTenant(p.tenantId, async () => {
-      await this.d.store.setBackendKey(p.tenantId, backend, p.memberId);
-      await this.d.store.removeStatus(p.tenantId, backend);
-      await this.record(p, 'model-provider.key-overridden', backend, { backend });
-      try {
-        await keys.write(p.tenantId, overrideKeyName(backend), patch.apiKey as string);
-      } catch {
-        throw keyStoreUnavailable();
+      if (plan !== undefined && (plan.add.length > 0 || plan.remove.length > 0)) {
+        for (const name of plan.remove) {
+          const spaces = await this.d.catalog.referencedBy(p.tenantId, name);
+          if (spaces.length > 0) throw new DomainError('conflict', `模型 ${name} 正被空间的模型路由引用，请先修改这些空间的配置`, { publicCode: 'provider-in-use', details: spaces.map((x) => `${x.name}（${x.id}）`) });
+          await this.d.store.removePlatformModel(p.tenantId, name);
+          await this.d.catalog.remove(p.tenantId, name);
+        }
+        for (const m of plan.add) {
+          await this.d.catalog.upsert(p.tenantId, { name: m.name, backend, backendModel: m.backendModel, egress: plan.egress, keyRef: plan.keyRef }, p.memberId);
+          await this.d.store.addPlatformModel(p.tenantId, m.name, p.memberId);
+        }
+        await this.record(p, 'model-provider.updated', backend, { backend, modelsAdded: plan.add.length, modelsRemoved: plan.remove.length, ...(affected.length > 0 ? { affectedSpaces: affected } : {}) });
+      }
+      if (rekey) {
+        await this.d.store.setBackendKey(p.tenantId, backend, p.memberId);
+        await this.d.store.removeStatus(p.tenantId, backend);
+        await this.record(p, 'model-provider.key-overridden', backend, { backend });
+        try {
+          await keys!.write(p.tenantId, overrideKeyName(backend), patch.apiKey as string);
+        } catch {
+          throw keyStoreUnavailable();
+        }
       }
     });
-    this.log({ event: 'model-provider.key-overridden', tenantId: p.tenantId, backend });
+    this.log({ event: rekey ? 'model-provider.key-overridden' : 'model-provider.updated', tenantId: p.tenantId, backend });
     const v = (await this.view(p)).providers.find((x) => x.key === backend);
     if (v === undefined) throw notFound();
     return v;
   }
 
+  /**
+   * 2026-11-27: the models added to a platform row follow `models` (backend model names). Rows the platform configured
+   * (console catalogue) are never touched; a name another catalogue entry holds is refused (409 provider-exists).
+   */
+  private async planPlatformModels(p: Principal, backend: string, rows: ModelEntry[], models: string[]): Promise<{ add: { name: string; backendModel: string }[]; remove: string[]; egress: boolean; keyRef: string | null }> {
+    const [catalog, added] = await Promise.all([this.d.catalog.list(p.tenantId), this.d.store.platformModels(p.tenantId)]);
+    const custom = new Set(added);
+    const configured = new Set(rows.filter((m) => !custom.has(m.name)).map((m) => m.backendModel));
+    const mine = rows.filter((m) => custom.has(m.name));
+    const wanted = new Map<string, string>();
+    for (const bm of models) {
+      if (configured.has(bm)) continue;
+      const name = platformModelName(bm);
+      if (!MODEL_NAME.test(name) || name === 'guling-default' || name.startsWith(MEMBER_PROVIDER_PREFIX)) throw invalid(`模型名 ${bm.slice(0, 64)} 无法转为目录名`);
+      if (wanted.has(name) && wanted.get(name) !== bm) throw invalid(`模型 ${bm.slice(0, 64)} 与 ${wanted.get(name)!.slice(0, 64)} 的目录名相同`);
+      wanted.set(name, bm);
+    }
+    const remove = mine.filter((m) => wanted.get(m.name) !== m.backendModel).map((m) => m.name);
+    const add: { name: string; backendModel: string }[] = [];
+    for (const [name, bm] of wanted) {
+      const existing = catalog.find((m) => m.name === name);
+      if (existing !== undefined && existing.backend === backend && existing.backendModel === bm && custom.has(name)) continue;
+      if (existing !== undefined) throw new DomainError('conflict', `模型目录中已有 ${name}`, { publicCode: 'provider-exists' });
+      add.push({ name, backendModel: bm });
+    }
+    const meta = this.d.backends?.get(backend);
+    const egress = rows.some((m) => m.egress) || meta?.egress !== false;
+    // The same key as the row: `auth: tenant` → the rows' key reference (or the tenant's override path); otherwise none.
+    const keyRef = meta?.auth === 'platform' || meta?.auth === 'none' ? null : (rows.find((m) => m.keyRef !== null)?.keyRef ?? (meta?.auth === 'tenant' ? `openbao:kv/guling/${p.tenantId}/models/${overrideKeyName(backend)}` : null));
+    return { add, remove, egress, keyRef };
+  }
+
   async update(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+    if (isMemberBackend(key)) return this.updatePersonal(p, key, patch);
     authorize(p, 'model.manage');
     if (!isProviderBackend(key)) return this.overrideKey(p, key, patch);
     const id = this.idOf(key);
@@ -371,6 +657,7 @@ export class ModelProviderService {
   }
 
   async remove(p: Principal, key: string): Promise<void> {
+    if (isMemberBackend(key)) return this.removePersonal(p, key);
     authorize(p, 'model.manage');
     const id = this.idOf(key);
     const keys = this.d.keys;
@@ -393,7 +680,9 @@ export class ModelProviderService {
 
   /** GET {base}/models through the gateway; audited first (an audit failure refuses before anything leaves). */
   async discover(p: Principal, key: string): Promise<{ ok: boolean; code: string; models: string[] }> {
+    if (isMemberBackend(key)) return this.discoverPersonal(p, key);
     authorize(p, 'model.manage');
+    if (!isProviderBackend(key)) return this.discoverPlatform(p, key);
     const id = this.idOf(key);
     const row = (await this.d.store.list(p.tenantId)).find((r) => r.id === id);
     if (row === undefined) throw notFound();
@@ -406,8 +695,23 @@ export class ModelProviderService {
     } catch {
       throw probeUnavailable();
     }
-    const models = r.ok && Array.isArray(r.models) ? r.models.filter(modelIdOk).slice(0, 500) : [];
-    return { ok: r.ok, code: RESULT_CODE.test(r.code) ? r.code : 'bad-response', models };
+    return this.discovered(r);
+  }
+
+  /** 2026-11-27: a platform row's model list, through one of its catalogue models (the deployment's URL and key). */
+  private async discoverPlatform(p: Principal, backend: string): Promise<{ ok: boolean; code: string; models: string[] }> {
+    const rows = BACKEND.test(backend) ? (await this.d.catalog.list(p.tenantId)).filter((m) => m.backend === backend) : [];
+    if (rows.length === 0) throw notFound();
+    if (rows.some((m) => possiblyEgress(m, this.d.backends)) && !(await this.d.catalog.getEgress(p.tenantId))) return { ok: false, code: 'egress-off', models: [] };
+    if (this.d.probe === undefined) throw probeUnavailable();
+    await this.tx.inTenant(p.tenantId, () => this.record(p, 'model-provider.discovered', backend, { backend, model: rows[0]!.name }));
+    let r: ProviderProbeResult;
+    try {
+      r = await this.d.probe.backendModels(p.tenantId, rows[0]!.name);
+    } catch {
+      throw probeUnavailable();
+    }
+    return this.discovered(r);
   }
 
   /**
@@ -415,40 +719,25 @@ export class ModelProviderService {
    * audit failure keeps the previous status and refuses (503).
    */
   async test(p: Principal, key: string, model?: string): Promise<ProviderView['status']> {
+    if (isMemberBackend(key)) return this.testPersonal(p, key, model);
     authorize(p, 'model.manage');
-    if (!/^[a-z][a-z0-9-]{1,31}$/.test(key)) throw notFound();
+    if (!BACKEND.test(key)) throw notFound();
     const catalog = await this.d.catalog.list(p.tenantId);
     if (isProviderBackend(key) && !(await this.d.store.list(p.tenantId)).some((r) => providerBackend(r.id) === key)) throw notFound();
     const rows = catalog.filter((m) => m.backend === key);
     if (rows.length === 0) throw isProviderBackend(key) ? invalid('请先为该提供商添加模型') : notFound();
     const target = model === undefined ? rows[0]! : rows.find((m) => m.name === model);
     if (target === undefined) throw invalid('该模型不属于此提供商');
-    let r: ProviderProbeResult;
-    if (possiblyEgress(target, this.d.backends) && !(await this.d.catalog.getEgress(p.tenantId))) r = { ok: false, code: 'egress-off' };
-    else {
-      if (this.d.probe === undefined) throw probeUnavailable();
-      // Security review L1: audited before anything leaves (an audit failure refuses); the result is audited below.
-      await this.tx.inTenant(p.tenantId, () => this.record(p, 'model-provider.test-requested', key, { model: target.name }));
-      try {
-        r = await this.d.probe.test(p.tenantId, target.name);
-      } catch {
-        throw probeUnavailable();
-      }
-    }
-    const code = RESULT_CODE.test(r.code) ? r.code : 'bad-response';
-    const saved = await this.tx.inTenant(p.tenantId, async () => {
-      const s = await this.d.store.setStatus(p.tenantId, { provider: key, ok: r.ok, code, model: target.name }, p.memberId);
-      await this.record(p, 'model-provider.tested', key, { model: target.name, ok: r.ok, code, ...(r.ms === undefined ? {} : { ms: r.ms }) });
-      return s;
-    });
-    return { state: saved.ok ? 'ok' : 'failed', code: saved.code, model: saved.model, testedAt: saved.testedAt.toISOString() };
+    return this.runTest(p, key, target.name, possiblyEgress(target, this.d.backends), {});
   }
 
   /** The member's own default model: one the space's sessions may use, or null (the space default). */
   async setDefaultModel(p: Principal, spaceId: string, model: string | null): Promise<string | null> {
     await this.d.tenancy.assertCanEnterSpace(p, spaceId);
     if (model !== null) {
-      if (!MODEL_NAME.test(model) || !(await this.d.available(p.tenantId, spaceId)).ids.includes(model)) throw new DomainError('invalid', '该模型在本空间不可用', { publicCode: 'invalid' });
+      // 2026-11-27: or one of the caller's own provider models (usable by the caller's personal instances in any space).
+      const own = async () => this.d.members !== undefined && (await this.d.members.list(p.tenantId, p.memberId)).some((r) => r.models.some((bm) => memberModelName(r.id, bm) === model));
+      if (!MODEL_NAME.test(model) || !((await this.d.available(p.tenantId, spaceId)).ids.includes(model) || (isMemberBackend(model) && (await own())))) throw new DomainError('invalid', '该模型在本空间不可用', { publicCode: 'invalid' });
     }
     await this.tx.inTenant(p.tenantId, () => this.d.store.setDefaultModel(p.tenantId, p.memberId, model));
     return model;

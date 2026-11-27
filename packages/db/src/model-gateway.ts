@@ -1,5 +1,5 @@
 // Model gateway stores (spec 013, migration 0012).
-import type { InstanceFacts, ModelInstanceAuth, ModelRoute, ModelRouteSource, UsageRow, UsageSink } from '@guling/core';
+import { memberBackend, memberKeyRef, memberModelName, memberProviderIdOf, type InstanceFacts, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type UsageRow, type UsageSink } from '@guling/core';
 import type { Database } from './pool.ts';
 
 export class PgModelInstanceAuth implements ModelInstanceAuth {
@@ -27,6 +27,14 @@ export class PgModelRouteSource implements ModelRouteSource {
   }
   /** Spec 054: a `tp-` backend's provider row comes with the catalog row (same query, same tenant, RLS) — never cached. */
   async get(tenantId: string, name: string): Promise<ModelRoute | undefined> {
+    // Spec 054 (2026-11-27): `mp-<id>.<model>` is a member's own provider model — only its row, never a catalog row.
+    if (name.startsWith('mp-')) {
+      const id = memberProviderIdOf(name);
+      const p = id === undefined ? undefined : await this.memberProvider(tenantId, id);
+      const bm = p?.models.find((m) => memberModelName(id!, m) === name);
+      if (p === undefined || bm === undefined) return undefined;
+      return { backend: memberBackend(id!), backendModel: bm, egress: true, keyRef: memberKeyRef(tenantId, id!), provider: { url: p.url, kind: p.kind, keyVersion: p.keyVersion }, owner: p.memberId };
+    }
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null; p_url: string | null; p_kind: string | null; p_key_version: number | null; k_version: number | null }>(
         `select c.backend, c.backend_model, c.egress, c.key_ref, p.base_url as p_url, p.kind as p_kind, p.key_version as p_key_version, k.key_version as k_version
@@ -54,6 +62,20 @@ export class PgModelRouteSource implements ModelRouteSource {
   async list(tenantId: string): Promise<string[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ name: string }>('select name from model_catalog where tenant_id = $1 order by name', [tenantId]));
     return rows.map((r) => r.name);
+  }
+
+  /** Spec 054 (2026-11-27): one member provider of the tenant (RLS) with its owner, or undefined. */
+  async memberProvider(tenantId: string, id: string): Promise<{ memberId: string; url: string; kind: string; keyVersion: number; models: string[] } | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<{ member_id: string; base_url: string; kind: string; key_version: number; models: string[] }>('select member_id, base_url, kind, key_version, models from member_model_providers where tenant_id = $1 and id = $2', [tenantId, id]),
+    );
+    const r = rows[0];
+    return r && { memberId: r.member_id, url: r.base_url, kind: r.kind, keyVersion: r.key_version, models: r.models };
+  }
+
+  async memberModels(tenantId: string, memberId: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ id: string; models: string[] }>('select id, models from member_model_providers where tenant_id = $1 and member_id = $2', [tenantId, memberId]));
+    return rows.flatMap((r) => r.models.map((m) => memberModelName(r.id, m)));
   }
 }
 

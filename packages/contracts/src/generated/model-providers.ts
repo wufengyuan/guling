@@ -20,8 +20,10 @@ export interface paths {
         get: operations["listModelProviders"];
         put?: never;
         /**
-         * 添加模型提供商（租户管理员）
+         * 添加模型提供商（租户管理员；scope 为 personal 时任何成员）
          * @description 写入提供商行与 OpenBao 密钥（只写），审计 `model-provider.created`（不含密钥）；审计或密钥写入失败则什么都不保存。
+         *     `scope` 缺省为 `tenant`（需要 `model.manage`）；`personal` 为调用者自己的提供商（只本人可用，审计带 `scope: member`）。
+         *
          */
         post: operations["createModelProvider"];
         delete?: never;
@@ -41,17 +43,19 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * 删除模型提供商（租户管理员）
+         * 删除模型提供商（租户管理员；`mp-` 键为本人的提供商）
          * @description 其模型被任一空间路由引用时 409 `provider-in-use`。删除目录行、提供商行、测试状态与 OpenBao 中的密钥（全部版本）；审计 `model-provider.deleted`。
          */
         delete: operations["deleteModelProvider"];
         options?: never;
         head?: never;
         /**
-         * 编辑模型提供商（租户管理员）
+         * 编辑模型提供商（租户管理员；`mp-` 键为本人的提供商）
          * @description 只改出现的字段。`apiKey` 留空或不出现表示不改密钥。平台提供的行（`providerKey` 为部署后端名）只接受 `apiKey`：部署后端
          *     `auth: tenant` 时写入本租户自己的密钥 `kv/guling/<租户>/models/tp-o-<后端>` 并取代目录行的密钥引用（下一次请求生效，审计
-         *     `model-provider.key-overridden`）；`auth: platform` 的密钥由平台管理员以 `pnpm secrets:platform` 配置（400 `provider-managed`）。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
+         *     `model-provider.key-overridden`）；`auth: platform` 的密钥由平台管理员以 `pnpm secrets:platform` 配置（400 `provider-managed`）。平台提供的行另接受 `models`
+         *     （2026-11-27）：在此添加的模型名的完整清单，按它增删同一后端、同一密钥的目录行（平台配置的目录行不受影响；新增出域模型须
+         *     `confirmEgress`）。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
          *     路由引用的模型不能删除（409 `provider-in-use`）。审计 `model-provider.updated`。
          *
          */
@@ -69,7 +73,7 @@ export interface paths {
         put?: never;
         /**
          * 经模型网关获取提供商的模型清单（GET {base}/models）
-         * @description 网关按租户从数据库取 Base URL 与密钥；失败时返回 `ok: false` 与结果码，界面改为手工填写。审计 `model-provider.discovered`。
+         * @description 网关按租户从数据库取 Base URL 与密钥（平台提供的行取部署后端的地址与该行的密钥；`mp-` 键只限本人）；失败时返回 `ok: false` 与结果码，界面改为手工填写。审计 `model-provider.discovered`。
          */
         post: operations["discoverProviderModels"];
         delete?: never;
@@ -89,7 +93,7 @@ export interface paths {
         put?: never;
         /**
          * 测试连接（经模型网关发一个固定的极小请求）
-         * @description `providerKey` 为提供商键（租户提供商为 `tp-<id>`，平台提供为部署后端名）。请求内容为常量（`max_tokens: 1`），不含租户数据。
+         * @description `providerKey` 为提供商键（租户提供商为 `tp-<id>`，平台提供为部署后端名，本人的提供商为 `mp-<id>`）。请求内容为常量（`max_tokens: 1`），不含租户数据。
          *     结果写入状态（圆点）并审计 `model-provider.tested`；审计失败则不保存结果（503）。
          *
          */
@@ -110,7 +114,7 @@ export interface paths {
         get?: never;
         /**
          * 选择自己的默认模型
-         * @description `model` 为该空间可用的目录模型名，`null` 表示用空间缺省。新会话在没有 preset 编排模型时使用它。
+         * @description `model` 为该空间可用的目录模型名或本人提供商的模型名（`mp-<id>.<模型>`，只在本人个人实例上生效），`null` 表示用空间缺省。新会话在没有 preset 编排模型时使用它。
          */
         put: operations["setMyDefaultModel"];
         post?: never;
@@ -129,6 +133,11 @@ export interface components {
         /** @enum {string} */
         ProviderKind: "openai-compatible" | "anthropic" | "deepseek";
         ModelProviderInput: {
+            /**
+             * @description 缺省 tenant（租户管理员）；personal 为调用者自己的提供商（任何成员）
+             * @enum {string}
+             */
+            scope?: "tenant" | "personal";
             kind: components["schemas"]["ProviderKind"];
             displayName: string;
             baseUrl: string;
@@ -157,17 +166,22 @@ export interface components {
             backendModel: string;
             /** @description 可能出域 */
             egress: boolean;
+            /** @description 平台提供的行：在"设置 › 模型"中添加的模型（可在此删除） */
+            custom?: boolean;
         };
         ModelProvider: {
-            /** @description 提供商键（tp-<id> 或部署后端名） */
+            /** @description 提供商键（tp-<id>、部署后端名或本人的 mp-<id>） */
             key: string;
-            /** @description 租户提供商 id（平台提供没有） */
+            /** @description 租户提供商或本人提供商的 id（平台提供没有） */
             id?: string;
-            /** @enum {string} */
-            source: "tenant" | "platform";
+            /**
+             * @description personal 为调用者自己的提供商（只本人可见、可用）
+             * @enum {string}
+             */
+            source: "tenant" | "platform" | "personal";
             kind?: components["schemas"]["ProviderKind"];
             displayName: string;
-            /** @description 只给租户管理员 */
+            /** @description 只给租户管理员（本人的提供商给本人） */
             baseUrl?: string;
             models: components["schemas"]["ProviderModel"][];
             status: components["schemas"]["ProviderStatus"];
@@ -180,6 +194,8 @@ export interface components {
         };
         ModelProvidersView: {
             canManage: boolean;
+            /** @description 调用者可以添加自己的提供商（工作台带 spaceId 时） */
+            canAddPersonal?: boolean;
             providers: components["schemas"]["ModelProvider"][];
             defaultModel: components["schemas"]["ModelName"] | null;
             /** @description 空间缺省模型（成员未选时新会话使用） */
@@ -205,7 +221,7 @@ export interface components {
         };
     };
     parameters: {
-        /** @description 提供商键（租户提供商为 tp-<id>） */
+        /** @description 提供商键（租户提供商为 tp-<id>，平台提供为部署后端名，本人的提供商为 mp-<id>） */
         ProviderKey: string;
     };
     requestBodies: never;
@@ -272,7 +288,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 提供商键（租户提供商为 tp-<id>） */
+                /** @description 提供商键（租户提供商为 tp-<id>，平台提供为部署后端名，本人的提供商为 mp-<id>） */
                 providerKey: components["parameters"]["ProviderKey"];
             };
             cookie?: never;
@@ -298,7 +314,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 提供商键（租户提供商为 tp-<id>） */
+                /** @description 提供商键（租户提供商为 tp-<id>，平台提供为部署后端名，本人的提供商为 mp-<id>） */
                 providerKey: components["parameters"]["ProviderKey"];
             };
             cookie?: never;
@@ -331,7 +347,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 提供商键（租户提供商为 tp-<id>） */
+                /** @description 提供商键（租户提供商为 tp-<id>，平台提供为部署后端名，本人的提供商为 mp-<id>） */
                 providerKey: components["parameters"]["ProviderKey"];
             };
             cookie?: never;
@@ -362,7 +378,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 提供商键（租户提供商为 tp-<id>） */
+                /** @description 提供商键（租户提供商为 tp-<id>，平台提供为部署后端名，本人的提供商为 mp-<id>） */
                 providerKey: components["parameters"]["ProviderKey"];
             };
             cookie?: never;

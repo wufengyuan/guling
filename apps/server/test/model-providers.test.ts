@@ -44,6 +44,13 @@ describe('规格 054 模型提供商接口', () => {
       expect(r.statusCode, JSON.stringify(payload).slice(0, 80)).toBe(400);
       expect(r.body).not.toContain(SECRET);
     }
+    // 2026-11-27: a member's own provider (scope personal) and its mp- key reach the service; unknown scopes do not.
+    expect((await app.inject({ method: 'POST', url: '/api/model-providers', headers: { cookie }, payload: { ...body, scope: 'personal' } })).statusCode).toBe(201);
+    expect((calls.at(-1)!.args[1] as { scope: string }).scope).toBe('personal');
+    expect((await app.inject({ method: 'POST', url: '/api/model-providers', headers: { cookie }, payload: { ...body, scope: 'everyone' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PATCH', url: '/api/model-providers/mp-own00001', headers: { cookie }, payload: { apiKey: SECRET, models: ['gpt-x'] } })).body).not.toContain(SECRET);
+    expect(calls.at(-1)).toMatchObject({ op: 'update', args: [expect.anything(), 'mp-own00001', { models: ['gpt-x'] }] });
+    expect((await app.inject({ method: 'PUT', url: '/api/me/default-model', headers: { cookie }, payload: { spaceId: SPACE, model: 'mp-own00001.gpt-x' } })).json()).toEqual({ defaultModel: 'mp-own00001.gpt-x' });
     expect((await app.inject({ method: 'PATCH', url: '/api/model-providers/tp-deepseek', headers: { cookie }, payload: { apiKey: SECRET } })).body).not.toContain(SECRET);
     expect((await app.inject({ method: 'PATCH', url: '/api/model-providers/TP..x', headers: { cookie }, payload: {} })).statusCode).toBe(400);
     expect((await app.inject({ method: 'DELETE', url: '/api/model-providers/claude-gate', headers: { cookie } })).json()).toMatchObject({ code: 'provider-managed' });

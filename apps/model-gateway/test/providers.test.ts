@@ -14,6 +14,8 @@ import { testSupervisor } from './supervisor-fixture.ts';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
+const DOCTOR = '33333333-3333-4333-8333-333333333333';
+const NURSE = '44444444-4444-4444-8444-444444444444';
 const suite = testSuite();
 const server = generateServiceTokenSigner(suite, 'server');
 const dp = generateServiceTokenSigner(suite, 'data-plane');
@@ -22,7 +24,7 @@ const seen: { url: string; headers: Record<string, unknown>; body?: string }[] =
 let upstream: Server;
 let upstreamUrl: string;
 let internal: Listening;
-const keys = new Map([[`guling/${A}/models/tp-deepseek`, 'sk-synthetic-a'], [`guling/${B}/models/tp-deepseek`, 'sk-synthetic-b']]);
+const keys = new Map([[`guling/${A}/models/tp-m-doc00001`, 'sk-synthetic-a'], [`guling/${A}/models/tp-deepseek`, 'sk-synthetic-a'], [`guling/${B}/models/tp-deepseek`, 'sk-synthetic-b']]);
 
 beforeAll(async () => {
   upstream = createServer((req, res) => {
@@ -40,7 +42,7 @@ beforeAll(async () => {
   const providers: Record<string, Record<string, { url: string; kind: string; keyVersion: number }>> = { [A]: { deepseek: { url: upstreamUrl, kind: 'deepseek', keyVersion: 1 } }, [B]: { deepseek: { url: upstreamUrl, kind: 'deepseek', keyVersion: 1 } } };
   const routes: Record<string, Record<string, ModelRoute>> = { [A]: { 'deepseek.deepseek-chat': { backend: 'tp-deepseek', backendModel: 'deepseek-chat', egress: true, keyRef: `openbao:kv/guling/${A}/models/tp-deepseek`, provider: providers[A]!.deepseek! } } };
   const probe = providerProbe({
-    routes: { get: async (t, n) => routes[t]?.[n], provider: async (t, id) => providers[t]?.[id] },
+    routes: { get: async (t, n) => routes[t]?.[n], provider: async (t, id) => providers[t]?.[id], memberProvider: async (t, id) => (t === A && id === 'doc00001' ? { memberId: DOCTOR, url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 } : undefined) },
     keys: new ModelKeySource({ read: async (p) => keys.get(p) ?? Promise.reject(new Error('missing')) }),
     platformKeys: new Map(),
     backends: {},
@@ -84,6 +86,17 @@ describe('规格 054 /internal/providers', () => {
     expect(await (await post({ tenantId: B, op: 'test', model: 'deepseek.deepseek-chat' })).json()).toMatchObject({ ok: false, code: 'not-found' });
   });
 
+  it('2026-11-27 成员自己的提供商：只在 memberId 是所属成员时取地址与密钥；其他成员 not-found、不发请求', async () => {
+    expect(await (await post({ tenantId: A, op: 'member-models', providerId: 'doc00001', memberId: DOCTOR })).json()).toMatchObject({ ok: true, models: ['deepseek-chat', 'deepseek-reasoner'] });
+    expect(seen.at(-1)).toMatchObject({ url: '/v1/models', headers: { authorization: 'Bearer sk-synthetic-a' } });
+    const before = seen.length;
+    expect(await (await post({ tenantId: A, op: 'member-models', providerId: 'doc00001', memberId: NURSE })).json()).toMatchObject({ ok: false, code: 'not-found' });
+    expect(await (await post({ tenantId: B, op: 'member-models', providerId: 'doc00001', memberId: DOCTOR })).json()).toMatchObject({ ok: false, code: 'not-found' });
+    expect(seen.length).toBe(before);
+    // Shapes: member-models needs memberId; a mp- test needs it; other ops refuse it.
+    for (const body of [{ tenantId: A, op: 'member-models', providerId: 'doc00001' }, { tenantId: A, op: 'test', model: 'mp-doc00001.m' }, { tenantId: A, op: 'models', providerId: 'deepseek', memberId: DOCTOR }, { tenantId: A, op: 'backend-models', model: 'mp-doc00001.m' }, { tenantId: A, op: 'member-models', providerId: 'doc00001', memberId: 'x' }]) expect((await post(body)).status, JSON.stringify(body)).toBe(400);
+  });
+
   it('只接受 server 的 model-provider 令牌；参数形状不对 400', async () => {
     for (const t of [tok({ typ: 'doc-review' }), tok({ sub: 'data-plane', typ: 'review' }, dp), tok({ aud: 'other' })]) expect((await post({ tenantId: A, op: 'models', providerId: 'deepseek' }, t)).status).toBe(401);
     for (const body of [{ tenantId: A, op: 'models' }, { tenantId: 'x', op: 'models', providerId: 'deepseek' }, { tenantId: A, op: 'test', model: 'm', url: 'https://evil.test' }, { tenantId: A, op: 'models', providerId: 'deepseek', model: 'deepseek.deepseek-chat' }]) expect((await post(body)).status).toBe(400);
@@ -99,17 +112,17 @@ describe('规格 054 /internal/providers', () => {
     await expect(providerAddresses('metadata.test', false, async () => [{ address: '169.254.169.254', family: 4 }])).rejects.toThrow(/refused/);
     await expect(providerAddresses('rebind.test', false, async () => [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 }])).rejects.toThrow(/refused/);
     // A real request to a private address under the production rule never connects.
-    const p = providerProbe({ routes: { get: async () => undefined, provider: async () => ({ url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }) }, keys: new ModelKeySource({ read: async () => 'sk-synthetic-a' }), platformKeys: new Map(), backends: {}, meta: new Map(), egressEnabled: true, dev: true, log: () => undefined });
+    const p = providerProbe({ routes: { get: async () => undefined, provider: async () => ({ url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }), memberProvider: async () => ({ memberId: DOCTOR, url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }) }, keys: new ModelKeySource({ read: async () => 'sk-synthetic-a' }), platformKeys: new Map(), backends: {}, meta: new Map(), egressEnabled: true, dev: true, log: () => undefined });
     const before = seen.length;
     expect(await p.models(A, 'deepseek')).toMatchObject({ ok: false, code: 'address-refused' });
     expect(seen.length).toBe(before);
     // Deployment egress off: nothing is sent.
-    const off = providerProbe({ routes: { get: async () => undefined, provider: async () => ({ url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }) }, platformKeys: new Map(), backends: {}, meta: new Map(), egressEnabled: false, dev: true, log: () => undefined });
+    const off = providerProbe({ routes: { get: async () => undefined, provider: async () => ({ url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }), memberProvider: async () => ({ memberId: DOCTOR, url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }) }, platformKeys: new Map(), backends: {}, meta: new Map(), egressEnabled: false, dev: true, log: () => undefined });
     expect(await off.models(A, 'deepseek')).toMatchObject({ ok: false, code: 'egress-off' });
   });
 
   it('http 地址只在 compose-dev 接受', async () => {
-    const p = providerProbe({ routes: { get: async () => undefined, provider: async () => ({ url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }) }, keys: new ModelKeySource({ read: async () => 'sk-synthetic-a' }), platformKeys: new Map(), backends: {}, meta: new Map(), egressEnabled: true, dev: false, log: () => undefined, request: async (): Promise<IncomingMessage> => Promise.reject(new Error('must not connect')) });
+    const p = providerProbe({ routes: { get: async () => undefined, provider: async () => ({ url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }), memberProvider: async () => ({ memberId: DOCTOR, url: upstreamUrl, kind: 'openai-compatible', keyVersion: 1 }) }, keys: new ModelKeySource({ read: async () => 'sk-synthetic-a' }), platformKeys: new Map(), backends: {}, meta: new Map(), egressEnabled: true, dev: false, log: () => undefined, request: async (): Promise<IncomingMessage> => Promise.reject(new Error('must not connect')) });
     expect(await p.models(A, 'deepseek')).toMatchObject({ ok: false, code: 'bad-url' });
   });
 });

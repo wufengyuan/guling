@@ -52,6 +52,9 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       model_catalog: { select: '*' },
       // Spec 054 (migration 0051): tenant model providers, read with the catalog row.
       model_providers: { select: '*' },
+      model_backend_keys: { select: '*' },
+      // Spec 054 (2026-11-27, migration 0054): members' own providers, read with the owner for the gateway's check.
+      member_model_providers: { select: '*' },
       model_usage: { select: '*', insert: '*', update: ['requests', 'prompt_tokens', 'completion_tokens', 'updated_at'] },
       audit_events: { select: '*', insert: '*' },
       platform_crypto_suite: { select: '*' },

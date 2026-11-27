@@ -52,6 +52,7 @@ export interface InternalOptions {
 }
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]{1,23}$/;
+const MEMBER_PROVIDER_ID = /^[a-z0-9]{8}$/;
 const MODEL = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 class HttpError extends Error {
@@ -203,11 +204,16 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
     verify(req, 'server', 'model-provider');
     const body = await readBody(req);
     if (body === null || typeof body !== 'object' || Array.isArray(body)) throw bad();
-    const { tenantId, op, providerId, model } = body as Record<string, unknown>;
-    if (Object.keys(body).some((k) => !['tenantId', 'op', 'providerId', 'model'].includes(k))) throw bad();
+    const { tenantId, op, providerId, model, memberId } = body as Record<string, unknown>;
+    if (Object.keys(body).some((k) => !['tenantId', 'op', 'providerId', 'model', 'memberId'].includes(k))) throw bad();
     if (typeof tenantId !== 'string' || !UUID.test(tenantId) || o.providers === undefined) throw bad();
-    if (op === 'models' && typeof providerId === 'string' && PROVIDER_ID.test(providerId) && model === undefined) return o.providers.models(tenantId, providerId);
-    if (op === 'test' && typeof model === 'string' && MODEL.test(model) && providerId === undefined) return o.providers.test(tenantId, model);
+    // 2026-11-27: `memberId` names the member the server acts for — required for (and only for) a member's own provider.
+    const member = typeof memberId === 'string' && UUID.test(memberId) ? memberId : undefined;
+    if (memberId !== undefined && member === undefined) throw bad();
+    if (op === 'models' && typeof providerId === 'string' && PROVIDER_ID.test(providerId) && model === undefined && member === undefined) return o.providers.models(tenantId, providerId);
+    if (op === 'member-models' && typeof providerId === 'string' && MEMBER_PROVIDER_ID.test(providerId) && model === undefined && member !== undefined) return o.providers.memberModels(tenantId, providerId, member);
+    if (op === 'backend-models' && typeof model === 'string' && MODEL.test(model) && !model.startsWith('mp-') && providerId === undefined && member === undefined) return o.providers.backendModels(tenantId, model);
+    if (op === 'test' && typeof model === 'string' && MODEL.test(model) && providerId === undefined && (model.startsWith('mp-') ? member !== undefined : member === undefined)) return o.providers.test(tenantId, model, member);
     throw bad();
   };
 

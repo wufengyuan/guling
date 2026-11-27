@@ -41,10 +41,10 @@ describe('规格 054 设置 › 模型', () => {
     });
     renderWith(<ModelProviders spaceId={SPACE} />);
     expect(await screen.findByText('填入各提供商的 API 密钥即可使用其模型。')).toBeTruthy();
-    // The platform row: test only.
+    // The platform row: test and edit (key / added models), never delete.
     const platformRow = (await screen.findAllByTestId('provider-row'))[0]!;
     expect(within(platformRow).getByText('平台提供')).toBeTruthy();
-    expect(within(platformRow).queryByTestId('row-edit')).toBeNull();
+    expect(within(platformRow).queryByTestId('row-delete')).toBeNull();
     await userEvent.click(screen.getByTestId('add-provider'));
     // The editor opens inline at the bottom (no modal), with 自定义设置 expanded for a new provider.
     expect(within(screen.getByTestId('provider-row-new')).getByTestId('provider-editor')).toBeTruthy();
@@ -95,5 +95,76 @@ describe('规格 054 设置 › 模型', () => {
     await userEvent.click(within(editor).getByTestId('provider-save'));
     await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/claude-gate')?.body).toEqual({ apiKey: 'sk-synthetic-tenant-own-01' }));
     expect((await within(editor).findByTestId('provider-note')).textContent).toContain('下一次请求即使用它');
+  });
+
+  it('2026-11-27 成员：看到"+ 添加模型提供商"与"我的提供商"分组，添加的是只自己可用的提供商；可设为默认', async () => {
+    const mine = { key: 'mp-own00001', id: 'own00001', source: 'personal', kind: 'openai-compatible', displayName: '我的提供商', baseUrl: 'https://api.example.test/v1', models: [{ name: 'mp-own00001.gpt-x', backendModel: 'gpt-x', egress: true }], status: { state: 'untested' } };
+    let created = false;
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: () => ({ body: { canManage: false, canAddPersonal: true, providers: created ? [mine, claude] : [claude], defaultModel: null, spaceDefault: 'claude' } }),
+      'POST /api/model-providers': () => ((created = true), { status: 201, body: { ...mine, models: [] } }),
+      'POST /api/model-providers/mp-own00001/discover': { body: { ok: true, code: 'ok', models: ['gpt-x'] } },
+      'PUT /api/me/default-model': (b) => ({ body: { defaultModel: (b as { model: string }).model } }),
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    expect(await screen.findByText('由管理员配置的模型对全单位可用；你也可以添加自己的提供商（只你可用）。')).toBeTruthy();
+    // Members cannot touch the admin's rows.
+    expect(within((await screen.findAllByTestId('provider-row'))[0]!).queryByTestId('row-edit')).toBeNull();
+    await userEvent.click(screen.getByTestId('add-provider'));
+    expect(screen.queryByTestId('provider-scope')).toBeNull();
+    expect(screen.getByText(/只你可见、只你的会话可以使用/)).toBeTruthy();
+    fireEvent.change(await screen.findByTestId('provider-name'), { target: { value: '我的提供商' } });
+    fireEvent.change(screen.getByTestId('provider-url'), { target: { value: 'https://api.example.test/v1' } });
+    fireEvent.change(screen.getByTestId('provider-key'), { target: { value: 'sk-synthetic-own-0001' } });
+    await userEvent.click(screen.getByTestId('provider-save'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/model-providers')?.body).toEqual({ scope: 'personal', kind: 'openai-compatible', displayName: '我的提供商', baseUrl: 'https://api.example.test/v1', apiKey: 'sk-synthetic-own-0001' }));
+    await waitFor(() => expect(calls.some((c) => c.key === 'POST /api/model-providers/mp-own00001/discover')).toBe(true));
+    await userEvent.click(screen.getByTestId('provider-cancel'));
+    const group = await screen.findByTestId('group-personal');
+    const row = within(group).getByTestId('provider-row');
+    expect(row.getAttribute('data-key')).toBe('mp-own00001');
+    expect(within(row).getByText('只你可用')).toBeTruthy();
+    expect(within(row).getByTestId('row-edit')).toBeTruthy();
+    expect(within(row).getByTestId('row-delete')).toBeTruthy();
+    expect(screen.getByTestId('group-shared').textContent).toBe('由管理员配置');
+    await userEvent.click(within(row).getByTestId('set-default'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PUT /api/me/default-model')?.body).toEqual({ spaceId: SPACE, model: 'mp-own00001.gpt-x' }));
+  });
+
+  it('2026-11-27 管理员添加时可选"全单位"或"只我自己"', async () => {
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: { body: { canManage: true, canAddPersonal: true, providers: [claude], defaultModel: null, spaceDefault: 'claude' } },
+      'POST /api/model-providers': { status: 201, body: { key: 'mp-own00002', id: 'own00002', source: 'personal', kind: 'openai-compatible', displayName: 'X', baseUrl: 'https://x.example.test/v1', models: [], status: { state: 'untested' } } },
+      'POST /api/model-providers/mp-own00002/discover': { body: { ok: true, code: 'ok', models: [] } },
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    await userEvent.click(await screen.findByTestId('add-provider'));
+    expect(screen.getByTestId('provider-scope')).toBeTruthy();
+    await userEvent.click(screen.getByText('只我自己'));
+    fireEvent.change(await screen.findByTestId('provider-name'), { target: { value: 'X' } });
+    fireEvent.change(screen.getByTestId('provider-url'), { target: { value: 'https://x.example.test/v1' } });
+    fireEvent.change(screen.getByTestId('provider-key'), { target: { value: 'sk-synthetic-own-0002' } });
+    await userEvent.click(screen.getByTestId('provider-save'));
+    await waitFor(() => expect((calls.find((c) => c.key === 'POST /api/model-providers')?.body as { scope?: string } | undefined)?.scope).toBe('personal'));
+  });
+
+  it('2026-11-27 平台行：管理员可添加模型名（同一地址与密钥）、获取模型列表；平台配置的模型只列出', async () => {
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: { body: { canManage: true, providers: [{ ...claude, keyEditable: true, keyOverridden: false }], defaultModel: null, spaceDefault: 'claude' } },
+      'POST /api/model-providers/claude-gate/discover': { body: { ok: true, code: 'ok', models: ['claude-opus-4-1', 'claude-haiku-4-5'] } },
+      'PATCH /api/model-providers/claude-gate': { body: { ...claude, keyEditable: true, models: [...claude.models, { name: 'claude-opus-4-1', backendModel: 'claude-opus-4-1', egress: true, custom: true }] } },
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    const row = (await screen.findAllByTestId('provider-row'))[0]!;
+    await userEvent.click(within(row).getByTestId('row-edit'));
+    const editor = within(row).getByTestId('provider-editor');
+    expect(within(editor).getByText(/平台配置的模型：claude-sonnet-4-5/)).toBeTruthy();
+    await userEvent.click(within(editor).getByTestId('provider-discover'));
+    await waitFor(() => expect(calls.some((c) => c.key === 'POST /api/model-providers/claude-gate/discover')).toBe(true));
+    const select = within(editor).getByTestId('platform-models-select');
+    await userEvent.click(select.querySelector('input')!);
+    await userEvent.click(await screen.findByTitle('claude-opus-4-1'));
+    await userEvent.click(within(editor).getByTestId('provider-save'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/claude-gate')?.body).toEqual({ models: ['claude-opus-4-1'] }));
   });
 });

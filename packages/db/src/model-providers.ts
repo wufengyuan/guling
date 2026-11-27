@@ -1,6 +1,6 @@
 // Spec 054 (migration 0051): tenant model providers, their last connection test and members' default models. Every
 // query runs under the tenant's RLS context; the API key is never stored here (OpenBao only).
-import type { ModelProviderStore, ProviderKind, ProviderRecord, ProviderStatusRecord } from '@guling/core';
+import type { MemberProviderRecord, MemberProviderStore, ModelProviderStore, ProviderKind, ProviderRecord, ProviderStatusRecord } from '@guling/core';
 import type { Database } from './pool.ts';
 
 type Row = { id: string; kind: ProviderKind; display_name: string; base_url: string; key_version: number; updated_at: Date };
@@ -73,6 +73,16 @@ export class PgModelProviderStore implements ModelProviderStore {
       ),
     );
   }
+  async platformModels(tenantId: string): Promise<string[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ name: string }>('select name from model_platform_models where tenant_id = $1 order by name', [tenantId]));
+    return rows.map((r) => r.name);
+  }
+  async addPlatformModel(tenantId: string, name: string, by: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('insert into model_platform_models (tenant_id, name, added_by) values ($1, $2, $3) on conflict (tenant_id, name) do nothing', [tenantId, name, by]));
+  }
+  async removePlatformModel(tenantId: string, name: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('delete from model_platform_models where tenant_id = $1 and name = $2', [tenantId, name]));
+  }
   async defaultModel(tenantId: string, memberId: string): Promise<string | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ model: string }>('select model from member_model_preferences where tenant_id = $1 and member_id = $2', [tenantId, memberId]));
     return rows[0]?.model;
@@ -83,5 +93,46 @@ export class PgModelProviderStore implements ModelProviderStore {
         ? tx.query('delete from member_model_preferences where tenant_id = $1 and member_id = $2', [tenantId, memberId])
         : tx.query('insert into member_model_preferences (tenant_id, member_id, model) values ($1, $2, $3) on conflict (tenant_id, member_id) do update set model = excluded.model, updated_at = now()', [tenantId, memberId, model]),
     );
+  }
+}
+
+type MemberRow = { id: string; member_id: string; kind: ProviderKind; display_name: string; base_url: string; models: string[]; key_version: number; updated_at: Date };
+const MCOLS = 'id, member_id, kind, display_name, base_url, models, key_version, updated_at';
+const toMember = (r: MemberRow): MemberProviderRecord => ({ id: r.id, memberId: r.member_id, kind: r.kind, displayName: r.display_name, baseUrl: r.base_url, models: r.models, keyVersion: r.key_version, updatedAt: r.updated_at });
+
+/** Spec 054 (2026-11-27, migration 0054): members' own providers — every query names the member as well as the tenant. */
+export class PgMemberProviderStore implements MemberProviderStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+  async list(tenantId: string, memberId: string): Promise<MemberProviderRecord[]> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`select ${MCOLS} from member_model_providers where tenant_id = $1 and member_id = $2 order by created_at, id`, [tenantId, memberId]));
+    return rows.map(toMember);
+  }
+  async lock(tenantId: string, memberId: string, id: string): Promise<MemberProviderRecord | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`select ${MCOLS} from member_model_providers where tenant_id = $1 and member_id = $2 and id = $3 for update`, [tenantId, memberId, id]));
+    return rows[0] && toMember(rows[0]);
+  }
+  async insert(tenantId: string, memberId: string, r: { id: string; kind: ProviderKind; displayName: string; baseUrl: string; models: string[] }): Promise<MemberProviderRecord> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<MemberRow>(`insert into member_model_providers (tenant_id, member_id, id, kind, display_name, base_url, models) values ($1, $2, $3, $4, $5, $6, $7) returning ${MCOLS}`, [tenantId, memberId, r.id, r.kind, r.displayName, r.baseUrl, r.models]),
+    );
+    return toMember(rows[0]!);
+  }
+  async update(tenantId: string, memberId: string, id: string, patch: { displayName?: string; baseUrl?: string; models?: string[]; bumpKey?: boolean }): Promise<MemberProviderRecord> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<MemberRow>(
+        `update member_model_providers set display_name = coalesce($4, display_name), base_url = coalesce($5, base_url), models = coalesce($6, models),
+                key_version = case when $7 then nextval('model_provider_key_version')::integer else key_version end, updated_at = now()
+          where tenant_id = $1 and member_id = $2 and id = $3 returning ${MCOLS}`,
+        [tenantId, memberId, id, patch.displayName ?? null, patch.baseUrl ?? null, patch.models ?? null, patch.bumpKey === true],
+      ),
+    );
+    if (rows[0] === undefined) throw new Error('member provider not found');
+    return toMember(rows[0]);
+  }
+  async remove(tenantId: string, memberId: string, id: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => tx.query('delete from member_model_providers where tenant_id = $1 and member_id = $2 and id = $3', [tenantId, memberId, id]));
   }
 }

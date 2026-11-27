@@ -7,7 +7,7 @@ import type { AuditSink } from './audit.ts';
 import { AliasCheckFailed, EgressAliases, sortedJson } from './egress-alias.ts';
 import { combinePlan, planScan, scanText, type EgressHit, type IdentifierFormat, type TextHits } from './egress-guard.ts';
 import type { BackendAuth, BackendKind } from './model-backends.ts';
-import { isProviderBackend, providerUrlProblem } from './model-provider-rules.ts';
+import { isMemberBackend, isMemberKeyRef, isProviderBackend, providerUrlProblem } from './model-provider-rules.ts';
 import { ScopedCache, scopeKey } from './review-cache.ts';
 import { ReviewFailed, SUPERVISOR_PROMPT_VERSION, type UnitVerdict } from './review-supervisor.ts';
 import { UnitCollector } from './review-units.ts';
@@ -23,6 +23,8 @@ export interface ModelRoute {
   keyVersion?: number;
   /** Spec 054: the tenant provider of a `tp-` backend, read with the catalog row (same query, RLS). */
   provider?: TenantProvider;
+  /** Spec 054 (2026-11-27): a member's own provider model (`mp-` backend) — the only member whose personal instance may use it. */
+  owner?: string;
 }
 /** Spec 054: a tenant-added model provider as the gateway uses it — always egress, key on the tenant's own path. */
 export interface TenantProvider {
@@ -69,8 +71,11 @@ export interface ModelInstanceAuth {
   lookup(instanceId: string): Promise<InstanceFacts | undefined>;
 }
 export interface ModelRouteSource {
+  /** `mp-<id>.<model>` names resolve to the member provider row only (never a catalog row), with its `owner`. */
   get(tenantId: string, name: string): Promise<ModelRoute | undefined>;
   list(tenantId: string): Promise<string[]>;
+  /** Spec 054 (2026-11-27): the model names of a member's own providers. */
+  memberModels?(tenantId: string, memberId: string): Promise<string[]>;
 }
 export type UsageOutcome = 'ok' | 'denied' | 'error' | 'rerouted';
 export interface UsageRow {
@@ -473,6 +478,8 @@ export class ModelGatewayService {
 
   async listModels(auth: GatewayAuth): Promise<string[]> {
     const catalog = new Set(await this.deps.routes.list(auth.tenantId));
+    // 2026-11-27: a personal instance also lists its member's own provider models (when its profile holds them).
+    if (auth.instanceClass === 'personal' && typeof auth.memberId === 'string' && this.deps.routes.memberModels !== undefined) for (const n of await this.deps.routes.memberModels(auth.tenantId, auth.memberId)) catalog.add(n);
     return [DEFAULT_MODEL, ...auth.models.filter((n) => n !== DEFAULT_MODEL && catalog.has(n))];
   }
 
@@ -502,12 +509,21 @@ export class ModelGatewayService {
     if (!auth.models.includes(model)) throw new GatewayError(403, 'model_not_allowed', '该模型未分配给本空间');
     const r = await this.deps.routes.get(auth.tenantId, model);
     if (r === undefined) throw new GatewayError(404, 'model_not_found', '模型不存在');
+    // Spec 054 (2026-11-27): a member's own provider model only for that member's personal instance — the member comes from
+    // the instance row (auth_model_instance), never the request; anything uncertain refuses (宪章 4).
+    const memberProvider = isMemberBackend(r.backend);
+    if (memberProvider && (auth.instanceClass !== 'personal' || typeof auth.memberId !== 'string' || auth.memberId === '' || typeof r.owner !== 'string' || r.owner !== auth.memberId)) {
+      this.log({ level: 'warn', event: 'model.member-model-refused', tenantId: auth.tenantId, instanceId: auth.instanceId, model });
+      throw new GatewayError(403, 'model_not_allowed', '该模型只属于添加它的成员');
+    }
+    // A member's own key is never the key of anything else (a catalogue row naming `tp-m-*`).
+    if (!memberProvider && isMemberKeyRef(r.keyRef)) throw this.keyUnavailable(auth, model);
     const egressOff = !auth.egressAllowed || this.deps.egressEnabled === false;
     // REQ-EGR-004: with egress off, a model the catalog marks as egress goes local even if its backend is missing.
     if (r.egress && egressOff) return offLocal();
     // Spec 054: a `tp-` backend is a tenant provider — ALWAYS egress with a tenant key, whatever any file says; only its
     // own row (same tenant, same query) supplies the URL, checked again here (https outside compose-dev).
-    const tenantProvider = isProviderBackend(r.backend);
+    const tenantProvider = isProviderBackend(r.backend) || memberProvider;
     if (tenantProvider && (r.provider === undefined || providerUrlProblem(r.provider.url, this.deps.devProviderUrls === true) !== undefined)) throw new GatewayError(503, 'backend_unavailable', '模型后端暂不可用');
     const backend = tenantProvider ? TENANT_PROVIDER_BACKEND : this.deps.backends.get(r.backend);
     if (backend === undefined) throw new GatewayError(503, 'backend_unavailable', '模型后端暂不可用');

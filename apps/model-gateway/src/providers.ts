@@ -4,7 +4,7 @@
 // compose-dev, public addresses only (pinned per connection), no redirects. The provider's response body is never
 // returned or logged; the key travels only in the request headers.
 import type { IncomingMessage } from 'node:http';
-import { ModelKeySource, isProviderBackend, providerKeyRef, providerUrlProblem, type ModelRoute, type ProviderProbeResult } from '@guling/core';
+import { ModelKeySource, isMemberBackend, isMemberKeyRef, isProviderBackend, memberKeyRef, providerKeyRef, providerUrlProblem, type ModelRoute, type ProviderProbeResult } from '@guling/core';
 import { backendRequest, InDomainAddressError, readBody, type BackendRequest } from './backend-address.ts';
 import { providerNetwork, type Backends } from './http.ts';
 
@@ -15,7 +15,12 @@ const MODEL_ID = /^[^\s\p{Cc}]{1,128}$/u;
 const PING = { messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false };
 
 export interface ProbeDeps {
-  routes: { get(tenantId: string, name: string): Promise<ModelRoute | undefined>; provider(tenantId: string, id: string): Promise<{ url: string; kind: string; keyVersion: number } | undefined> };
+  routes: {
+    get(tenantId: string, name: string): Promise<ModelRoute | undefined>;
+    provider(tenantId: string, id: string): Promise<{ url: string; kind: string; keyVersion: number } | undefined>;
+    /** 2026-11-27: a member's own provider with its owner. */
+    memberProvider(tenantId: string, id: string): Promise<{ memberId: string; url: string; kind: string; keyVersion: number } | undefined>;
+  };
   keys?: ModelKeySource;
   platformKeys: ReadonlyMap<string, string>;
   /** Deployment backends: where (url, pinning, CA) and what (egress, auth). */
@@ -36,6 +41,9 @@ const headers = (kind: string, key: string | undefined) => ({
   // Anthropic's /v1/models takes x-api-key (its OpenAI-compatible chat endpoint takes the bearer).
   ...(kind === 'anthropic' && key !== undefined ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : {}),
 });
+
+/** How tenant and member providers are reached (public addresses only unless the dev switch; read per call). */
+const providerNet = (): Pick<BackendRequest, 'inDomain' | 'ca' | 'provider'> => ({ provider: { allowPrivate: providerNetwork.allowPrivate, ...(providerNetwork.resolve === undefined ? {} : { resolve: providerNetwork.resolve }) }, ...(providerNetwork.ca === undefined ? {} : { ca: providerNetwork.ca }) });
 
 export function providerProbe(d: ProbeDeps) {
   const request = d.request ?? backendRequest;
@@ -64,6 +72,57 @@ export function providerProbe(d: ProbeDeps) {
     return d.keys.get(tenantId, keyRef, version).catch(() => undefined);
   };
 
+  type Target = { url: string; kind: string; key: string | undefined; net: Pick<BackendRequest, 'inDomain' | 'ca' | 'provider'>; backend: string; backendModel: string };
+
+  /**
+   * Where a catalogue (or member) model goes and with which key — the same decisions as a session request. `memberId`
+   * (2026-11-27): a member's own model only for that member (the server names the caller; another member: not-found).
+   */
+  const resolve = async (tenantId: string, model: string, memberId?: string): Promise<Target | { code: string }> => {
+    const r = await d.routes.get(tenantId, model);
+    if (r === undefined) return { code: 'not-found' };
+    if (isMemberBackend(r.backend) && (memberId === undefined || r.owner !== memberId)) return { code: 'not-found' };
+    if (isProviderBackend(r.backend) || isMemberBackend(r.backend)) {
+      // Always egress (spec 054).
+      if (!d.egressEnabled) return { code: 'egress-off' };
+      if (r.provider === undefined) return { code: 'backend-unavailable' };
+      if (providerUrlProblem(r.provider.url, d.dev) !== undefined) return { code: 'bad-url' };
+      const key = await tenantKey(tenantId, r.keyRef, r.provider.keyVersion);
+      if (key === undefined) return { code: 'key-unavailable' };
+      return { url: r.provider.url, kind: r.provider.kind, key, net: providerNet(), backend: r.backend, backendModel: r.backendModel };
+    }
+    const meta = d.meta.get(r.backend);
+    const b = d.backends[r.backend];
+    if (meta === undefined || b === undefined) return { code: 'backend-unavailable' };
+    if ((meta.egress !== false || r.egress) && !d.egressEnabled) return { code: 'egress-off' };
+    // A member's own key never serves a catalogue row.
+    if (isMemberKeyRef(r.keyRef)) return { code: 'key-unavailable' };
+    let key: string | undefined;
+    if (meta.auth === 'platform') key = d.platformKeys.get(r.backend);
+    else if (meta.auth === 'tenant' || (meta.auth === undefined && r.keyRef !== null)) key = await tenantKey(tenantId, r.keyRef, r.keyVersion);
+    if ((meta.auth === 'platform' || meta.auth === 'tenant') && key === undefined) return { code: 'key-unavailable' };
+    return { url: b.url, kind: 'openai-compatible', key, net: { ...(b.inDomain === undefined ? {} : { inDomain: b.inDomain }), ...(b.ca === undefined ? {} : { ca: b.ca }) }, backend: r.backend, backendModel: r.backendModel };
+  };
+
+  /** GET {base}/models: model ids only (≤ 500), never the body. */
+  const listModels = async (url: string, kind: string, key: string | undefined, net: Pick<BackendRequest, 'inDomain' | 'ca' | 'provider'>, logged: Record<string, unknown>): Promise<ProviderProbeResult> => {
+    const t0 = now();
+    const r = await call(`${url.replace(/\/+$/, '')}/models`, { method: 'GET', headers: headers(kind, key), ...net });
+    const ms = Math.max(0, Math.round(now() - t0));
+    d.log({ event: 'provider.models', ...logged, result: 'error' in r ? r.error : r.status, ms });
+    if ('error' in r) return { ok: false, code: r.error, ms };
+    if (r.body === undefined) return { ok: false, code: statusCode(r.status), ms };
+    let ids: string[];
+    try {
+      const j = JSON.parse(r.body.toString('utf8')) as { data?: unknown; models?: unknown };
+      const list = Array.isArray(j.data) ? j.data : Array.isArray(j.models) ? j.models : [];
+      ids = list.map((m) => (typeof m === 'string' ? m : (m as { id?: unknown; name?: unknown } | null)?.id ?? (m as { name?: unknown } | null)?.name)).filter((x): x is string => typeof x === 'string' && MODEL_ID.test(x));
+    } catch {
+      return { ok: false, code: 'bad-response', ms };
+    }
+    return { ok: true, code: 'ok', models: [...new Set(ids)].toSorted().slice(0, 500), ms };
+  };
+
   return {
     async models(tenantId: string, providerId: string): Promise<ProviderProbeResult> {
       if (!d.egressEnabled) return { ok: false, code: 'egress-off' };
@@ -72,55 +131,34 @@ export function providerProbe(d: ProbeDeps) {
       if (providerUrlProblem(p.url, d.dev) !== undefined) return { ok: false, code: 'bad-url' };
       const key = await tenantKey(tenantId, providerKeyRef(tenantId, providerId), p.keyVersion);
       if (key === undefined) return { ok: false, code: 'key-unavailable' };
-      const t0 = now();
-      const r = await call(`${p.url.replace(/\/+$/, '')}/models`, { method: 'GET', headers: headers(p.kind, key), provider: { allowPrivate: providerNetwork.allowPrivate, ...(providerNetwork.resolve === undefined ? {} : { resolve: providerNetwork.resolve }) }, ...(providerNetwork.ca === undefined ? {} : { ca: providerNetwork.ca }) });
-      const ms = Math.max(0, Math.round(now() - t0));
-      d.log({ event: 'provider.models', tenantId, provider: providerId, result: 'error' in r ? r.error : r.status, ms });
-      if ('error' in r) return { ok: false, code: r.error, ms };
-      if (r.body === undefined) return { ok: false, code: statusCode(r.status), ms };
-      let ids: string[];
-      try {
-        const j = JSON.parse(r.body.toString('utf8')) as { data?: unknown; models?: unknown };
-        const list = Array.isArray(j.data) ? j.data : Array.isArray(j.models) ? j.models : [];
-        ids = list.map((m) => (typeof m === 'string' ? m : (m as { id?: unknown; name?: unknown } | null)?.id ?? (m as { name?: unknown } | null)?.name)).filter((x): x is string => typeof x === 'string' && MODEL_ID.test(x));
-      } catch {
-        return { ok: false, code: 'bad-response', ms };
-      }
-      return { ok: true, code: 'ok', models: [...new Set(ids)].toSorted().slice(0, 500), ms };
+      return listModels(p.url, p.kind, key, providerNet(), { tenantId, provider: providerId });
     },
 
-    async test(tenantId: string, model: string): Promise<ProviderProbeResult> {
-      const r = await d.routes.get(tenantId, model);
-      if (r === undefined) return { ok: false, code: 'not-found' };
-      let url: string;
-      let key: string | undefined;
-      let kind = 'openai-compatible';
-      let net: Pick<BackendRequest, 'inDomain' | 'ca' | 'provider'>;
-      if (isProviderBackend(r.backend)) {
-        // Always egress (spec 054).
-        if (!d.egressEnabled) return { ok: false, code: 'egress-off' };
-        if (r.provider === undefined) return { ok: false, code: 'backend-unavailable' };
-        if (providerUrlProblem(r.provider.url, d.dev) !== undefined) return { ok: false, code: 'bad-url' };
-        key = await tenantKey(tenantId, r.keyRef, r.provider.keyVersion);
-        if (key === undefined) return { ok: false, code: 'key-unavailable' };
-        url = r.provider.url;
-        kind = r.provider.kind;
-        net = { provider: { allowPrivate: providerNetwork.allowPrivate, ...(providerNetwork.resolve === undefined ? {} : { resolve: providerNetwork.resolve }) }, ...(providerNetwork.ca === undefined ? {} : { ca: providerNetwork.ca }) };
-      } else {
-        const meta = d.meta.get(r.backend);
-        const b = d.backends[r.backend];
-        if (meta === undefined || b === undefined) return { ok: false, code: 'backend-unavailable' };
-        if ((meta.egress !== false || r.egress) && !d.egressEnabled) return { ok: false, code: 'egress-off' };
-        if (meta.auth === 'platform') key = d.platformKeys.get(r.backend);
-        else if (meta.auth === 'tenant' || (meta.auth === undefined && r.keyRef !== null)) key = await tenantKey(tenantId, r.keyRef, r.keyVersion);
-        if ((meta.auth === 'platform' || meta.auth === 'tenant') && key === undefined) return { ok: false, code: 'key-unavailable' };
-        url = b.url;
-        net = { ...(b.inDomain === undefined ? {} : { inDomain: b.inDomain }), ...(b.ca === undefined ? {} : { ca: b.ca }) };
-      }
+    /** 2026-11-27: a member's own provider — only when `memberId` (named by the server) owns it. */
+    async memberModels(tenantId: string, providerId: string, memberId: string): Promise<ProviderProbeResult> {
+      if (!d.egressEnabled) return { ok: false, code: 'egress-off' };
+      const p = await d.routes.memberProvider(tenantId, providerId);
+      if (p === undefined || p.memberId !== memberId) return { ok: false, code: 'not-found' };
+      if (providerUrlProblem(p.url, d.dev) !== undefined) return { ok: false, code: 'bad-url' };
+      const key = await tenantKey(tenantId, memberKeyRef(tenantId, providerId), p.keyVersion);
+      if (key === undefined) return { ok: false, code: 'key-unavailable' };
+      return listModels(p.url, p.kind, key, providerNet(), { tenantId, provider: `mp-${providerId}` });
+    },
+
+    /** 2026-11-27: a platform row's models through one of its catalogue models (deployment URL, the row's key). */
+    async backendModels(tenantId: string, model: string): Promise<ProviderProbeResult> {
+      const t = await resolve(tenantId, model);
+      if ('code' in t) return { ok: false, code: t.code };
+      return listModels(t.url, t.kind, t.key, t.net, { tenantId, backend: t.backend });
+    },
+
+    async test(tenantId: string, model: string, memberId?: string): Promise<ProviderProbeResult> {
+      const t = await resolve(tenantId, model, memberId);
+      if ('code' in t) return { ok: false, code: t.code };
       const t0 = now();
-      const res = await call(`${url.replace(/\/+$/, '')}/chat/completions`, { method: 'POST', headers: headers(kind, key), body: JSON.stringify({ model: r.backendModel, ...PING }), ...net });
+      const res = await call(`${t.url.replace(/\/+$/, '')}/chat/completions`, { method: 'POST', headers: headers(t.kind, t.key), body: JSON.stringify({ model: t.backendModel, ...PING }), ...t.net });
       const ms = Math.max(0, Math.round(now() - t0));
-      d.log({ event: 'provider.tested', tenantId, backend: r.backend, model, result: 'error' in res ? res.error : res.status, ms });
+      d.log({ event: 'provider.tested', tenantId, backend: t.backend, model, result: 'error' in res ? res.error : res.status, ms });
       if ('error' in res) return { ok: false, code: res.error, ms };
       if (res.body === undefined) return { ok: false, code: statusCode(res.status), ms };
       try {

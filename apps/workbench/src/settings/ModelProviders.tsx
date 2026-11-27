@@ -2,8 +2,10 @@
 // never tested), 编辑 / 删除, and a dashed "+ 添加模型提供商". Tenant admins manage the tenant's providers here and on the
 // console's model catalogue page (same component, same API); members see what their space may use, pick their default
 // model, and read "由管理员配置". The API key field is write-only: never shown again, empty on edit means unchanged.
+// 2026-11-27: every member may add their own providers ("我的提供商", only they can use them), and a tenant admin may add
+// model names to a platform row (same backend, same key) and fetch its model list.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Collapse, Empty, Form, Input, Modal, Popconfirm, Select, Space, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, Collapse, Empty, Form, Input, Modal, Popconfirm, Radio, Select, Space, Tag, Tooltip, message } from 'antd';
 import { useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import { DEFAULT_BASE, KIND_LABEL, providersApi, resultText, type ModelProvider, type ProviderKind, type ProviderStatus } from '../api/model-providers.ts';
@@ -21,7 +23,6 @@ function Dot({ status }: { status: ProviderStatus }) {
   );
 }
 
-/** Security review M3: new models are usable in every space — the server names them and asks once. */
 /** Security review M3: new models are usable in every space — the server names them and asks once. */
 function confirmed<T>(send: (confirmEgress: boolean) => Promise<T>): Promise<T> {
   return send(false).catch((e: unknown) => {
@@ -49,6 +50,7 @@ function confirmed<T>(send: (confirmEgress: boolean) => Promise<T>): Promise<T> 
 }
 
 interface FormValues {
+  scope?: 'tenant' | 'personal';
   kind: ProviderKind;
   displayName: string;
   baseUrl: string;
@@ -60,7 +62,7 @@ interface FormValues {
  * The inline editor under a provider row (DSH 2026-11 reference): the API key field ("留空使用已保存凭据"), a collapsed
  * "自定义设置" (type, name, base URL, models, discovery) and 取消 / 保存. A new provider opens with 自定义设置 expanded.
  */
-function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvider | undefined; onClose(): void; onChanged(): void }) {
+function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { initial: ModelProvider | undefined; onClose(): void; onChanged(): void; scopes?: ('tenant' | 'personal')[] }) {
   const [form] = Form.useForm<FormValues>();
   const [key, setKey] = useState<string | undefined>(initial?.key);
   const [discovered, setDiscovered] = useState<string[]>([]);
@@ -68,6 +70,9 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
   const [note, setNote] = useState<{ type: 'success' | 'error' | 'info'; text: string }>();
   const [status, setStatus] = useState<ProviderStatus | undefined>(initial?.status);
   const [custom, setCustom] = useState<string[]>(initial === undefined ? ['custom'] : []);
+  // 2026-11-27: a platform row's models added here (the platform's own models are listed, not editable).
+  const platformCustom = (initial?.models ?? []).filter((m) => m.custom === true).map((m) => m.backendModel);
+  const [platformModels, setPlatformModels] = useState<string[]>(platformCustom);
   const run = async (what: string, fn: () => Promise<void>) => {
     setBusy(what);
     try {
@@ -86,21 +91,23 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
       setNote({ type: 'info', text: r.models.length > 0 ? `已获取 ${r.models.length} 个模型，请在"模型"中选择要使用的模型后保存` : '提供商没有返回模型，请手工填写模型名' });
     } else setNote({ type: 'error', text: `无法自动获取模型（${resultText(r.code)}），请手工填写模型名` });
   };
-  // Spec 054: a platform row (deployment backend, auth: tenant) — only this tenant's own key can be set.
+  // Spec 054: a platform row (deployment backend) — this tenant's own key (auth: tenant) and added model names only.
   const platform = initial?.source === 'platform';
+  const keyEditable = !platform || initial?.keyEditable === true;
   const save = () =>
     run('save', async () => {
       if (platform) {
         const apiKey = (form.getFieldValue('apiKey') as string | undefined) ?? '';
-        if (apiKey === '') {
+        const modelsChanged = JSON.stringify(platformModels) !== JSON.stringify(platformCustom);
+        if (apiKey === '' && !modelsChanged) {
           onClose();
           return;
         }
-        await providersApi.update(key!, { apiKey });
+        await confirmed((c) => providersApi.update(key!, { ...(apiKey === '' ? {} : { apiKey }), ...(modelsChanged ? { models: platformModels } : {}), ...(c ? { confirmEgress: true } : {}) }));
         form.setFieldValue('apiKey', '');
-        setStatus({ state: 'untested' });
+        if (apiKey !== '') setStatus({ state: 'untested' });
         onChanged();
-        setNote({ type: 'success', text: '已保存本单位的密钥，下一次请求即使用它；请测试连接' });
+        setNote({ type: 'success', text: apiKey !== '' ? '已保存本单位的密钥，下一次请求即使用它；请测试连接' : '已保存，新模型可在各空间选用' });
         return;
       }
       const v = await form.validateFields().catch(() => {
@@ -109,7 +116,8 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
       });
       const models = v.models ?? [];
       if (key === undefined) {
-        const created = await confirmed((c) => providersApi.create({ kind: v.kind, displayName: v.displayName, baseUrl: v.baseUrl, apiKey: v.apiKey ?? '', ...(models.length > 0 ? { models } : {}), ...(c ? { confirmEgress: true } : {}) }));
+        const personal = (v.scope ?? scopes[0]) === 'personal';
+        const created = await confirmed((c) => providersApi.create({ ...(personal ? { scope: 'personal' as const } : {}), kind: v.kind, displayName: v.displayName, baseUrl: v.baseUrl, apiKey: v.apiKey ?? '', ...(models.length > 0 ? { models } : {}), ...(c ? { confirmEgress: true } : {}) }));
         setKey(created.key);
         form.setFieldValue('apiKey', '');
         onChanged();
@@ -137,7 +145,7 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
         form={form}
         layout="vertical"
         requiredMark={false}
-        initialValues={initial === undefined ? { kind: 'openai-compatible', models: [] } : { kind: initial.kind, displayName: initial.displayName, baseUrl: initial.baseUrl, models: initial.models.map((m) => m.backendModel) }}
+        initialValues={initial === undefined ? { scope: scopes[0], kind: 'openai-compatible', models: [] } : { kind: initial.kind, displayName: initial.displayName, baseUrl: initial.baseUrl, models: initial.models.map((m) => m.backendModel) }}
         onValuesChange={(changed: Partial<FormValues>) => {
           if (changed.kind !== undefined && key === undefined) {
             const base = DEFAULT_BASE[changed.kind];
@@ -147,7 +155,18 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
         }}
       >
         <div style={{ fontWeight: 600, marginBottom: 12 }}>{initial?.displayName ?? '添加模型提供商'}</div>
+        {initial === undefined && key === undefined && scopes.length > 1 ? (
+          <Form.Item label="谁可以使用" name="scope">
+            <Radio.Group data-testid="provider-scope" options={[{ value: 'tenant', label: '全单位（成员都可选用）' }, { value: 'personal', label: '只我自己' }]} />
+          </Form.Item>
+        ) : null}
+        {initial === undefined && scopes.length === 1 && scopes[0] === 'personal' ? (
+          <div className="gl-meta" style={{ marginBottom: 12 }}>
+            个人提供商：只你可见、只你的会话可以使用，密钥用你自己的。
+          </div>
+        ) : null}
         <Form.Item
+          style={keyEditable ? undefined : { display: 'none' }}
           label={
             <Space size={4}>
               API 密钥
@@ -164,8 +183,18 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
           <Input.Password data-testid="provider-key" autoComplete="new-password" placeholder={key === undefined ? '填入该提供商的 API 密钥' : '留空使用已保存凭据'} visibilityToggle={false} />
         </Form.Item>
         {platform ? (
-          <div className="gl-meta" style={{ marginBottom: 12 }}>
-            平台提供的模型：可填入本单位自己的 API 密钥（只写），地址与模型由平台配置。{initial?.keyOverridden ? '当前使用本单位的密钥。' : '当前使用平台配置的密钥。'}
+          <div data-testid="platform-models" style={{ marginBottom: 12 }}>
+            <div className="gl-meta" style={{ marginBottom: 8 }}>
+              平台提供的模型：地址与认证方式由平台配置。{keyEditable ? `可填入本单位自己的 API 密钥（只写）；${initial?.keyOverridden ? '当前使用本单位的密钥。' : '当前使用平台配置的密钥。'}` : '密钥由平台管理员配置。'}
+            </div>
+            <div className="gl-meta" style={{ marginBottom: 4 }}>
+              平台配置的模型：{(initial?.models ?? []).filter((m) => m.custom !== true).map((m) => m.backendModel).join('、') || '无'}
+            </div>
+            <div style={{ fontWeight: 500, margin: '8px 0 4px' }}>添加的模型（同一地址与密钥，本单位各空间可选用）</div>
+            <Select mode="tags" style={{ width: '100%' }} data-testid="platform-models-select" value={platformModels} onChange={(v: string[]) => setPlatformModels(v)} options={[...new Set([...discovered, ...platformModels])].map((m) => ({ value: m, label: m }))} placeholder="例如 claude-opus-4-1" tokenSeparators={[',', ' ']} />
+            <Button size="small" style={{ marginTop: 8 }} loading={busy === 'discover'} onClick={() => void run('discover', () => discover(key!))} data-testid="provider-discover">
+              获取模型列表
+            </Button>
           </div>
         ) : null}
         <Collapse
@@ -193,12 +222,13 @@ function ProviderEditor({ initial, onClose, onChanged }: { initial: ModelProvide
                   <Form.Item label="模型" name="models" extra={key === undefined ? '可先留空：保存后自动获取模型列表；获取失败时在此手工填写模型名' : '选择自动获取的模型，或输入模型名后回车'}>
                     <Select mode="tags" data-testid="provider-models" options={options} placeholder="例如 deepseek-chat" tokenSeparators={[',', ' ']} />
                   </Form.Item>
-                  {key !== undefined ? (
+                  {key !== undefined && !platform ? (
                     <Button size="small" loading={busy === 'discover'} onClick={() => void run('discover', () => discover(key))} data-testid="provider-discover">
                       获取模型列表
                     </Button>
                   ) : null}
                   <div className="gl-meta" style={{ marginTop: 8 }}>
+                    {initial?.source === 'personal' || (initial === undefined && scopes.length === 1 && scopes[0] === 'personal') ? '只你的会话可以使用这些模型。' : ''}
                     添加的提供商在域外：请求经出域网关逐次检查（含真实标识即拒绝），本单位未允许出域时改用本地模型。
                   </div>
                 </>
@@ -269,13 +299,84 @@ export function ModelProviders({ spaceId }: { spaceId?: string }) {
       void message.error(errText(e));
     }
   };
+  const canAdd = v?.canManage === true || v?.canAddPersonal === true;
+  const scopes: ('tenant' | 'personal')[] = v?.canManage === true ? (v.canAddPersonal === true ? ['tenant', 'personal'] : ['tenant']) : ['personal'];
+  const personal = (v?.providers ?? []).filter((p) => p.source === 'personal');
+  const shared = (v?.providers ?? []).filter((p) => p.source !== 'personal');
+  const row = (p: ModelProvider) => {
+    const own = p.source === 'personal';
+    // Platform rows: editable only when the deployment backend takes the tenant's key (auth: tenant).
+    const manage = own || v?.canManage === true;
+    const editable = p.source !== 'platform' || p.keyEditable === true;
+    return (
+      <div key={p.key} className="gl-card" data-testid="provider-row" data-key={p.key} data-source={p.source}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <span style={{ fontWeight: 600 }}>{p.displayName}</span>
+            <Dot status={p.status} />
+            {p.source === 'platform' ? <Tag style={{ marginLeft: 8 }}>平台提供</Tag> : null}
+            {own ? <Tag style={{ marginLeft: 8 }}>只你可用</Tag> : null}
+            {p.baseUrl !== undefined ? <div className="gl-meta gl-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.baseUrl}</div> : null}
+          </div>
+          {manage ? (
+            <Space size={4} style={{ flex: 'none' }}>
+              <Button size="small" loading={testing === p.key} onClick={() => void test(p)} data-testid="row-test" autoInsertSpace={false}>
+                测试
+              </Button>
+              {editable ? (
+                <Button size="small" onClick={() => setEditing(editing !== 'new' && editing?.key === p.key ? undefined : p)} data-testid="row-edit" autoInsertSpace={false}>
+                  编辑
+                </Button>
+              ) : null}
+              {p.source !== 'platform' ? (
+                <Popconfirm title={`删除 ${p.displayName}？其模型将不能再使用`} okText="删除" cancelText="取消" onConfirm={() => void remove(p)}>
+                  <Button size="small" type="text" danger data-testid="row-delete" autoInsertSpace={false}>
+                    删除
+                  </Button>
+                </Popconfirm>
+              ) : null}
+            </Space>
+          ) : null}
+        </div>
+        {editing !== 'new' && editing?.key === p.key ? <ProviderEditor key={p.key} initial={p} onClose={() => setEditing(undefined)} onChanged={refresh} /> : null}
+        {p.models.length > 0 ? (
+          <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {p.models.map((m) => {
+              const isDefault = v?.defaultModel === m.name;
+              return (
+                <span key={m.name} data-testid="provider-model" data-model={m.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--rule)', borderRadius: 8, padding: '2px 8px' }}>
+                  <span className="gl-mono">{m.backendModel}</span>
+                  {m.egress ? <Tag color="orange" style={{ margin: 0 }}>可能出域</Tag> : <Tag color="green" style={{ margin: 0 }}>域内</Tag>}
+                  {spaceId !== undefined ? (
+                    isDefault ? (
+                      <Tag color="blue" style={{ margin: 0 }}>默认</Tag>
+                    ) : (
+                      <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => void setDefault(m.name)} data-testid="set-default">
+                        设为默认
+                      </Button>
+                    )
+                  ) : null}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="gl-meta" style={{ marginTop: 6 }}>
+            尚未添加模型
+          </div>
+        )}
+      </div>
+    );
+  };
+  const grouped = personal.length > 0 || (v?.canManage === false && v.canAddPersonal === true);
+  const hint = v?.canManage === false ? (v.canAddPersonal === true ? '由管理员配置的模型对全单位可用；你也可以添加自己的提供商（只你可用）。' : '由管理员配置。你可以选择自己新会话使用的默认模型。') : '填入各提供商的 API 密钥即可使用其模型。';
   return (
     <div data-testid="model-providers">
       <div className="gl-serif" style={{ fontSize: 16, fontWeight: 600 }}>
         模型
       </div>
       <div className="gl-meta" style={{ margin: '4px 0 12px' }} data-testid="providers-hint">
-        {v?.canManage === false ? '由管理员配置。你可以选择自己新会话使用的默认模型。' : '填入各提供商的 API 密钥即可使用其模型。'}
+        {hint}
       </div>
       {view.isError ? <Alert type="warning" showIcon title={errText(view.error)} /> : null}
       {spaceId !== undefined && v !== undefined ? (
@@ -288,76 +389,21 @@ export function ModelProviders({ spaceId }: { spaceId?: string }) {
           ) : null}
         </div>
       ) : null}
-      {v !== undefined && v.providers.length === 0 && !v.canManage ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="管理员尚未配置模型提供商" /> : null}
-      {(v?.providers ?? []).map((p) => (
-        <div key={p.key} className="gl-card" data-testid="provider-row" data-key={p.key}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ minWidth: 0 }}>
-              <span style={{ fontWeight: 600 }}>{p.displayName}</span>
-              <Dot status={p.status} />
-              {p.source === 'platform' ? <Tag style={{ marginLeft: 8 }}>平台提供</Tag> : null}
-              {p.baseUrl !== undefined ? <div className="gl-meta gl-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.baseUrl}</div> : null}
-            </div>
-            {v?.canManage ? (
-              <Space size={4} style={{ flex: 'none' }}>
-                <Button size="small" loading={testing === p.key} onClick={() => void test(p)} data-testid="row-test" autoInsertSpace={false}>
-                  测试
-                </Button>
-                {p.source === 'platform' && p.keyEditable === true ? (
-                  <Button size="small" onClick={() => setEditing(editing !== 'new' && editing?.key === p.key ? undefined : p)} data-testid="row-edit" autoInsertSpace={false}>
-                    编辑
-                  </Button>
-                ) : null}
-                {p.source === 'tenant' ? (
-                  <>
-                    <Button size="small" onClick={() => setEditing(editing !== 'new' && editing?.key === p.key ? undefined : p)} data-testid="row-edit" autoInsertSpace={false}>
-                      编辑
-                    </Button>
-                    <Popconfirm title={`删除 ${p.displayName}？其模型将不能再使用`} okText="删除" cancelText="取消" onConfirm={() => void remove(p)}>
-                      <Button size="small" type="text" danger data-testid="row-delete" autoInsertSpace={false}>
-                        删除
-                      </Button>
-                    </Popconfirm>
-                  </>
-                ) : null}
-              </Space>
-            ) : null}
-          </div>
-          {editing !== 'new' && editing?.key === p.key ? <ProviderEditor key={p.key} initial={p} onClose={() => setEditing(undefined)} onChanged={refresh} /> : null}
-          {p.models.length > 0 ? (
-            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {p.models.map((m) => {
-                const isDefault = v?.defaultModel === m.name;
-                return (
-                  <span key={m.name} data-testid="provider-model" data-model={m.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--rule)', borderRadius: 8, padding: '2px 8px' }}>
-                    <span className="gl-mono">{m.backendModel}</span>
-                    {m.egress ? <Tag color="orange" style={{ margin: 0 }}>可能出域</Tag> : <Tag color="green" style={{ margin: 0 }}>域内</Tag>}
-                    {spaceId !== undefined ? (
-                      isDefault ? (
-                        <Tag color="blue" style={{ margin: 0 }}>默认</Tag>
-                      ) : (
-                        <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => void setDefault(m.name)} data-testid="set-default">
-                          设为默认
-                        </Button>
-                      )
-                    ) : null}
-                  </span>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="gl-meta" style={{ marginTop: 6 }}>
-              尚未添加模型
-            </div>
-          )}
-        </div>
-      ))}
-      {editing === 'new' ? (
-        <div className="gl-card" data-testid="provider-row-new">
-          <ProviderEditor initial={undefined} onClose={() => setEditing(undefined)} onChanged={refresh} />
+      {grouped && personal.length > 0 ? (
+        <div data-testid="group-personal">
+          <div style={{ fontWeight: 600, margin: '8px 0' }}>我的提供商</div>
+          {personal.map(row)}
         </div>
       ) : null}
-      {v?.canManage && editing !== 'new' ? (
+      {grouped && shared.length > 0 ? <div style={{ fontWeight: 600, margin: '12px 0 8px' }} data-testid="group-shared">{v?.canManage ? '本单位' : '由管理员配置'}</div> : null}
+      {v !== undefined && shared.length === 0 && !v.canManage ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="管理员尚未配置模型提供商" /> : null}
+      {shared.map(row)}
+      {editing === 'new' ? (
+        <div className="gl-card" data-testid="provider-row-new">
+          <ProviderEditor initial={undefined} scopes={scopes} onClose={() => setEditing(undefined)} onChanged={refresh} />
+        </div>
+      ) : null}
+      {canAdd && editing !== 'new' ? (
         <Button block type="dashed" style={{ height: 48 }} onClick={() => setEditing('new')} data-testid="add-provider">
           + 添加模型提供商
         </Button>

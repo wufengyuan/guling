@@ -72,3 +72,22 @@ DSH 的"设置 › 模型"：一行一个提供商（状态圆点、编辑 / 删
 ## 安全审查（2026-11-26）
 
 无高危。M1–M4 与 L1、L4 已修。余下记待办：L2（OpenBao 写入 / 删除在数据库事务内，提交失败会留下孤立密钥或缺密钥的行，不泄露）、L3（网关 `/internal/providers` 只查部署出域开关，租户开关由 server 检查）、L5（开发开关下 http 明文发送密钥，只用合成数据）、L6（控制台目录行可引用 `tp-` 密钥路径，同租户、可忽略）。
+
+## 成员自己的提供商与平台行多模型（2026-11-27，用户决定"两者都要"）
+
+**成员自己的提供商（像 DSH）**
+- 每位成员（不只租户管理员）在工作台"设置 › 模型"看到"+ 添加模型提供商"，添加只属于自己的提供商（`scope: personal`），可编辑、删除、测试、发现模型。界面分"我的提供商"（标"只你可用"）与"由管理员配置"两组；管理员添加时可选"全单位"或"只我自己"。
+- 键 `mp-<id>`（`id` 为 8 位随机小写字母数字，租户内唯一），模型名 `mp-<id>.<模型>`，**不是模型目录行**。迁移 0054：`member_model_providers`（`tenant_id`、`member_id`、类型、显示名、Base URL、后端模型名清单、`key_version`；全部 L1、不加密；RLS；server 读写、网关只读）。仓储每个查询都带（租户、成员）。
+- 密钥只写到 OpenBao `kv/guling/<租户>/models/tp-m-<id>`（沿用 server 现有 `tp-*` 只写策略，无需改策略）；租户提供商 id 不得以 `m-` 开头。响应、日志、审计都不含密钥。控制台目录不得使用 `mp-` 名称或 `tp-m-*` 密钥路径（服务拒绝 + 迁移 0054 的检查约束），网关对引用 `tp-m-*` 的目录行一律"密钥不可用"；部署后端清单不得用 `mp-` 前缀。
+- 只有本人能看到与管理：其他成员（含租户管理员）对 `mp-` 键一律 404；审计 `model-provider.*` 带 `scope: member`，审计失败拒绝、OpenBao 写入失败回滚。
+- 可用范围：本人的模型只加入**本人个人实例**的内核配置（`SessionConfig.profileFor(…, memberId)` 只在个人实例路径传入成员；共享 / 试跑 / 创作实例从不含）。默认模型可以选它；会话照旧经 `perSessionModel` 以 `openSession({ model })` 使用，记入 `sessions.model`。未配置个人实例的部署中个人模型不可用（新会话退回空间缺省）。
+- 模型网关：`mp-` 名称只解析成员提供商行（带所属成员），只有 `auth_model_instance` 给出的同一成员的个人实例可用；实例类别不是 personal、成员缺失或不一致一律 403 `model_not_allowed`（宪章 4）。一律出域：https、公网地址、EgressGuard、复核、别名、审计；租户出域开关关闭或只限域内的实例照旧改投域内缺省。
+- `/internal/providers` 新增 `op: member-models`（`providerId` + `memberId`）；`mp-` 模型的 `op: test` 须带 `memberId`，网关核对所属成员，否则 `not-found`、不发请求。
+
+**平台提供的行多模型**
+- 租户管理员在平台行（如 `claude-gate`）"编辑"中添加模型名（同一后端、同一密钥；`auth: tenant` 时用本单位密钥覆盖），每个成为一行目录模型（名称为规整后的后端模型名，如 `claude-opus-4-1`），记在 `model_platform_models`（迁移 0054），像租户提供商的模型一样加入本单位每个空间的内核配置。出域模型须先确认空间（M3）。平台配置的目录行不受影响；Base URL 与认证方式不可改。
+- "获取模型列表"：`/internal/providers` 新增 `op: backend-models`，经该行的一个目录模型取部署后端地址与密钥 `GET {base}/models`。
+
+**验证**：`packages/core/test/model-providers.test.ts`（成员只能管自己的、管理员看不到也管不了、只写密钥、审计失败拒绝、平台行添加模型）、`packages/core/test/model-gateway-providers.test.ts`（成员隔离、一律出域、`tp-m-*` 目录行拒绝）、`apps/model-gateway/test/providers.test.ts`（内部端点核对成员）、`apps/model-gateway/test/model-provider-switch.test.ts`（端到端：医生添加自己的提供商并得到回复，其他成员的个人实例与共享实例 403；平台行添加 `claude-opus-4-1`）、server 与 web 测试。`pnpm db:docs` 需要数据库，本机未运行（原型期栈只在测试服务器），待部署时补跑。
+
+**安全审查（2026-11-27）**：无高危。M2（租户管理员可在 `auth: platform` 后端上添加用平台密钥的模型）已修：只有 `auth: tenant` 的平台行可添加模型（否则 400 `provider-managed`），界面只对这样的行显示"编辑"。L1（旧租户提供商 id 可能以 `m-` 开头而与成员密钥路径重合）已修：0054 给 `model_providers` 加检查约束。L3（恢复会话时个人实例 profile 缺少成员模型）、L5（每人 20 个上限的并发）已修。M1（任何成员都能把自己个人实例的出域请求指向自己选的主机，租户没有单独开关）为用户 2026-11-27 的产品决定，保留：请求仍经 EgressGuard、复核、别名与审计，租户出域开关与只限域内实例照旧生效，`model-provider.created`（`scope: member`）记录主机名；租户级"允许成员自带提供商"开关与主机白名单记为 P1 待办。余下记待办：L2（成员被删除后其 `tp-m-*` 密钥留在 OpenBao）、L4（管理员可在审计中看到成员所选主机名，属监督所需）、L6（成员可触发网关对任意公网 https 主机的发现 / 测试请求，未限速）。

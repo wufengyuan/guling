@@ -119,3 +119,59 @@ describe('规格 054 网关：租户模型提供商', () => {
     expect(providerModelName('openai', 'Qwen/Qwen2.5-72B-Instruct')).toBe('openai.qwen-qwen2.5-72b-instruct');
   });
 });
+
+describe('规格 054（2026-11-27）网关：成员自己的提供商', () => {
+  const DOCTOR = '33333333-3333-4333-8333-333333333333';
+  const NURSE = '44444444-4444-4444-8444-444444444444';
+  const NAME = 'mp-doc00001.m-b';
+  function member(facts: Record<string, unknown>, extra: Record<string, ModelRoute> = {}) {
+    const reads: string[] = [];
+    const route: ModelRoute = { backend: 'mp-doc00001', backendModel: 'm-b', egress: false, keyRef: `openbao:kv/guling/${A}/models/tp-m-doc00001`, provider: provider(), owner: DOCTOR };
+    const rows: Record<string, ModelRoute> = { [NAME]: route, ...extra };
+    const svc = new ModelGatewayService({
+      tokenKeys: () => KEY.publicKey,
+      modelKeys: new ModelKeySource({ read: async (path) => (reads.push(path), 'sk-synthetic-own') }),
+      instances: { lookup: async () => ({ tenantId: A, egressAllowed: true, ...facts }) },
+      routes: { get: async (t, n) => (t === A ? rows[n] : undefined), list: async () => [], memberModels: async (_t, m) => (m === DOCTOR ? [NAME] : []) },
+      usage: { add: async () => undefined },
+      audit: { record: () => undefined },
+      formats: compileFormats([]),
+      backends: new Map([['sim', { egress: false }], ['claude-gate', { egress: true, auth: 'tenant' as const }]]),
+      defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
+      supervisor: scriptedSupervisor().supervisor,
+    });
+    const auth = () => svc.authorize(`Bearer ${token(KEY.privateKey, INSTANCE, [NAME, ...Object.keys(extra)])}`);
+    return { svc, auth, reads };
+  }
+
+  it('只有所属成员的个人实例能用；一律出域；成员来自实例事实，缺失即拒绝', async () => {
+    const own = member({ instanceClass: 'personal', domainOnly: false, memberId: DOCTOR });
+    const a = await own.auth();
+    const r = await own.svc.route(a, NAME);
+    expect(r).toMatchObject({ backend: 'mp-doc00001', egress: true, provider: { url: 'https://api.example.test/v1' } });
+    expect(await own.svc.listModels(a)).toContain(NAME);
+    expect(await own.svc.backendKey(a, r)).toBe('sk-synthetic-own');
+    for (const facts of [{ instanceClass: 'personal', domainOnly: false, memberId: NURSE }, { instanceClass: 'personal', domainOnly: false }, { instanceClass: 'space', memberId: DOCTOR }, {}]) {
+      const other = member(facts);
+      await expect(other.svc.route(await other.auth(), NAME)).rejects.toMatchObject({ status: 403, code: 'model_not_allowed' });
+      expect(other.reads).toEqual([]);
+    }
+  });
+
+  it('只限域内的个人实例改投域内缺省；本单位未允许出域同样改投', async () => {
+    const d = member({ instanceClass: 'personal', domainOnly: true, memberId: DOCTOR });
+    expect(await d.svc.route(await d.auth(), NAME)).toMatchObject({ backend: 'sim', rerouted: true });
+    const off = member({ instanceClass: 'personal', domainOnly: false, memberId: DOCTOR, egressAllowed: false });
+    expect(await off.svc.route(await off.auth(), NAME)).toMatchObject({ backend: 'sim', rerouted: true });
+  });
+
+  it('目录行引用成员个人密钥（tp-m-*）不可用，不读密钥', async () => {
+    const t = member({ instanceClass: 'personal', domainOnly: false, memberId: DOCTOR }, { claude: { backend: 'claude-gate', backendModel: 'c', egress: true, keyRef: `openbao:kv/guling/${A}/models/tp-m-doc00001` } });
+    await expect(t.svc.route(await t.auth(), 'claude')).rejects.toMatchObject({ code: 'key_unavailable' });
+    expect(t.reads).toEqual([]);
+  });
+
+  it('部署后端清单不得使用 mp- 前缀', () => {
+    expect(() => parseModelBackends({ 'mp-x': { kind: 'openai-compatible', url: 'https://x.test/v1', egress: true, auth: 'tenant' } }, { production: false, allowSim: false })).toThrow(/mp- prefix/);
+  });
+});

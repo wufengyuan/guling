@@ -27,6 +27,7 @@ import {
   ModelProviderService,
   AgentSettingsService,
   isProviderBackend,
+  memberModelName,
   type ProviderKeyStore,
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
@@ -111,6 +112,7 @@ import {
   PgSpaceGrantStore,
   PgAuditQueryStore,
   PgModelCatalogStore,
+  PgMemberProviderStore,
   PgModelProviderStore,
   PgAgentSettingsStore,
   PgExecutorStore,
@@ -781,7 +783,7 @@ export function composeServices(
    * (trial draft) routes; the default model stays the space orchestrator. Publishing or retiring a preset with new
    * routes changes the route key (new sessions go to a new instance, R86).
    */
-  const profileFor = async (tenantId: string, spaceId: string, extraRoutes: readonly string[] = []) => {
+  const profileFor = async (tenantId: string, spaceId: string, extraRoutes: readonly string[] = [], memberId?: string) => {
     const raw = await spaceConfigs.read(tenantId, spaceId);
     const route = raw === undefined ? {} : spaceConfigOf(raw.raw).modelRoute;
     const orchestrator = route.orchestrator ?? DEFAULT_MODEL;
@@ -789,7 +791,12 @@ export function composeServices(
     // Spec 054: every model of the tenant's own providers is usable in every space (always egress; the gateway decides).
     const rows = await catalogRows(tenantId);
     const providerModels = [...rows].filter(([, r]) => isProviderBackend(r.backend)).map(([name]) => name);
-    const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes, ...providerModels].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
+    // 2026-11-27: models a tenant admin added to a platform row in 设置 › 模型 are usable in every space, like provider models.
+    const platformModels = (await modelProviderStore.platformModels(tenantId)).filter((n) => rows.has(n));
+    // 2026-11-27: a member's own provider models — only in that member's personal instance profile (`memberId` given by the
+    // session service for personal instances only; never shared instances); the gateway checks the owner again.
+    const memberModels = memberId === undefined ? [] : (await memberProviderStore.list(tenantId, memberId)).flatMap((r) => r.models.map((bm) => memberModelName(r.id, bm)));
+    const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes, ...providerModels, ...platformModels, ...memberModels].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
     const ids = [orchestrator, ...rest];
     if (ids.some((id) => id !== DEFAULT_MODEL && !MODEL_NAME.test(id))) throw new DomainError('invalid', '空间的模型路由无效');
     // Spec 052: a model accepts images when its catalog row's backend is declared `imageInput` in MODEL_BACKENDS_FILE.
@@ -804,6 +811,7 @@ export function composeServices(
   };
   const sessionStore = new PgSessionStore(db, columns);
   const modelProviderStore = new PgModelProviderStore(db);
+  const memberProviderStore = new PgMemberProviderStore(db);
   // Spec 055: 设置 › 内置插件 / Agent 预设 — the member's built-in row disables and default preset per space.
   const agentSettings = new AgentSettingsService({
     store: new PgAgentSettingsStore(db),
@@ -1492,6 +1500,7 @@ export function composeServices(
   // Spec 054: tenant model providers (设置 › 模型 and the console's catalog page share it).
   const modelProviders = new ModelProviderService({
     store: modelProviderStore,
+    members: memberProviderStore,
     catalog: modelCatalog,
     audit,
     tx,

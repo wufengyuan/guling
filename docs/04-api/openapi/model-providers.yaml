@@ -11,6 +11,11 @@ info:
     日志、错误与审计都不含密钥。**出域**：租户添加的提供商一律出域（经模型网关的 EgressGuard 与复核）；Base URL 必须为 `https://`
     （只有 `GULING_DEPLOYMENT=compose-dev` 允许 `http://`）。
 
+    **成员自己的提供商（2026-11-27）**：每位成员都可以添加只属于自己的提供商（`scope: personal`，键 `mp-<id>`，模型名
+    `mp-<id>.<模型>`），密钥只写到 `kv/guling/<租户>/models/tp-m-<id>`；只有本人能看到、编辑、删除、测试，其模型只进入本人个人实例的
+    内核配置，模型网关只让本人的个人实例使用（一律出域）。其他成员（含租户管理员）对这些键一律 404。**平台提供的行（2026-11-27）**：
+    租户管理员可为它添加模型名（同一后端、同一密钥），这些目录行在本单位各空间可用。
+
     错误码：400 `invalid`、`provider-invalid`、`provider-url-invalid`、`provider-managed`、`provider-key-required`（改了 Base URL 的主机
     却没有重新填写密钥）；401 未登录；403 `forbidden`；404 `not-found`；409 `provider-in-use`、`provider-exists`、
     `egress-confirmation-required`（新增模型会被本单位各空间选用，`details` 列出空间，带 `confirmEgress: true` 重发）；503 `credential-store-unavailable`、`provider-gateway-unavailable`、
@@ -51,8 +56,10 @@ paths:
       x-req: [REQ-MOD-002, REQ-EGR-001]
       x-authz: [model.manage]
       tags: [model-providers]
-      summary: 添加模型提供商（租户管理员）
-      description: 写入提供商行与 OpenBao 密钥（只写），审计 `model-provider.created`（不含密钥）；审计或密钥写入失败则什么都不保存。
+      summary: 添加模型提供商（租户管理员；scope 为 personal 时任何成员）
+      description: |
+        写入提供商行与 OpenBao 密钥（只写），审计 `model-provider.created`（不含密钥）；审计或密钥写入失败则什么都不保存。
+        `scope` 缺省为 `tenant`（需要 `model.manage`）；`personal` 为调用者自己的提供商（只本人可用，审计带 `scope: member`）。
       requestBody:
         required: true
         content:
@@ -75,11 +82,13 @@ paths:
       x-req: [REQ-MOD-002, REQ-EGR-001]
       x-authz: [model.manage]
       tags: [model-providers]
-      summary: 编辑模型提供商（租户管理员）
+      summary: 编辑模型提供商（租户管理员；`mp-` 键为本人的提供商）
       description: |
         只改出现的字段。`apiKey` 留空或不出现表示不改密钥。平台提供的行（`providerKey` 为部署后端名）只接受 `apiKey`：部署后端
         `auth: tenant` 时写入本租户自己的密钥 `kv/guling/<租户>/models/tp-o-<后端>` 并取代目录行的密钥引用（下一次请求生效，审计
-        `model-provider.key-overridden`）；`auth: platform` 的密钥由平台管理员以 `pnpm secrets:platform` 配置（400 `provider-managed`）。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
+        `model-provider.key-overridden`）；`auth: platform` 的密钥由平台管理员以 `pnpm secrets:platform` 配置（400 `provider-managed`）。平台提供的行另接受 `models`
+        （2026-11-27）：在此添加的模型名的完整清单，按它增删同一后端、同一密钥的目录行（平台配置的目录行不受影响；新增出域模型须
+        `confirmEgress`）。`models` 为该提供商的模型完整清单（后端模型名），按它增删模型目录行；被空间
         路由引用的模型不能删除（409 `provider-in-use`）。审计 `model-provider.updated`。
       parameters:
         - $ref: '#/components/parameters/ProviderKey'
@@ -105,7 +114,7 @@ paths:
       x-req: [REQ-MOD-002]
       x-authz: [model.manage]
       tags: [model-providers]
-      summary: 删除模型提供商（租户管理员）
+      summary: 删除模型提供商（租户管理员；`mp-` 键为本人的提供商）
       description: 其模型被任一空间路由引用时 409 `provider-in-use`。删除目录行、提供商行、测试状态与 OpenBao 中的密钥（全部版本）；审计 `model-provider.deleted`。
       parameters:
         - $ref: '#/components/parameters/ProviderKey'
@@ -123,7 +132,7 @@ paths:
       x-authz: [model.manage]
       tags: [model-providers]
       summary: '经模型网关获取提供商的模型清单（GET {base}/models）'
-      description: '网关按租户从数据库取 Base URL 与密钥；失败时返回 `ok: false` 与结果码，界面改为手工填写。审计 `model-provider.discovered`。'
+      description: '网关按租户从数据库取 Base URL 与密钥（平台提供的行取部署后端的地址与该行的密钥；`mp-` 键只限本人）；失败时返回 `ok: false` 与结果码，界面改为手工填写。审计 `model-provider.discovered`。'
       parameters:
         - $ref: '#/components/parameters/ProviderKey'
       responses:
@@ -151,7 +160,7 @@ paths:
       tags: [model-providers]
       summary: 测试连接（经模型网关发一个固定的极小请求）
       description: |
-        `providerKey` 为提供商键（租户提供商为 `tp-<id>`，平台提供为部署后端名）。请求内容为常量（`max_tokens: 1`），不含租户数据。
+        `providerKey` 为提供商键（租户提供商为 `tp-<id>`，平台提供为部署后端名，本人的提供商为 `mp-<id>`）。请求内容为常量（`max_tokens: 1`），不含租户数据。
         结果写入状态（圆点）并审计 `model-provider.tested`；审计失败则不保存结果（503）。
       parameters:
         - $ref: '#/components/parameters/ProviderKey'
@@ -182,7 +191,7 @@ paths:
       x-authz: []
       tags: [model-providers]
       summary: 选择自己的默认模型
-      description: '`model` 为该空间可用的目录模型名，`null` 表示用空间缺省。新会话在没有 preset 编排模型时使用它。'
+      description: '`model` 为该空间可用的目录模型名或本人提供商的模型名（`mp-<id>.<模型>`，只在本人个人实例上生效），`null` 表示用空间缺省。新会话在没有 preset 编排模型时使用它。'
       requestBody:
         required: true
         content:
@@ -218,7 +227,7 @@ components:
   securitySchemes:
     cookieAuth: { type: apiKey, in: cookie, name: guling_session }
   parameters:
-    ProviderKey: { name: providerKey, in: path, required: true, description: 提供商键（租户提供商为 tp-<id>）, schema: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' } }
+    ProviderKey: { name: providerKey, in: path, required: true, description: 提供商键（租户提供商为 tp-<id>，平台提供为部署后端名，本人的提供商为 mp-<id>）, schema: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' } }
   responses:
     Error:
       description: 错误
@@ -234,6 +243,7 @@ components:
       additionalProperties: false
       required: [kind, displayName, baseUrl, apiKey]
       properties:
+        scope: { type: string, enum: [tenant, personal], description: 缺省 tenant（租户管理员）；personal 为调用者自己的提供商（任何成员） }
         kind: { $ref: '#/components/schemas/ProviderKind' }
         displayName: { type: string, minLength: 1, maxLength: 64 }
         baseUrl: { type: string, minLength: 8, maxLength: 512 }
@@ -266,17 +276,18 @@ components:
         name: { $ref: '#/components/schemas/ModelName' }
         backendModel: { type: string, maxLength: 128 }
         egress: { type: boolean, description: 可能出域 }
+        custom: { type: boolean, description: 平台提供的行：在"设置 › 模型"中添加的模型（可在此删除） }
     ModelProvider:
       type: object
       additionalProperties: false
       required: [key, source, displayName, models, status]
       properties:
-        key: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$', description: 提供商键（tp-<id> 或部署后端名） }
-        id: { type: string, description: 租户提供商 id（平台提供没有） }
-        source: { type: string, enum: [tenant, platform] }
+        key: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$', description: 提供商键（tp-<id>、部署后端名或本人的 mp-<id>） }
+        id: { type: string, description: 租户提供商或本人提供商的 id（平台提供没有） }
+        source: { type: string, enum: [tenant, platform, personal], description: personal 为调用者自己的提供商（只本人可见、可用） }
         kind: { $ref: '#/components/schemas/ProviderKind' }
         displayName: { type: string, maxLength: 64 }
-        baseUrl: { type: string, maxLength: 512, description: 只给租户管理员 }
+        baseUrl: { type: string, maxLength: 512, description: 只给租户管理员（本人的提供商给本人） }
         models: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ProviderModel' } }
         status: { $ref: '#/components/schemas/ProviderStatus' }
         updatedAt: { type: string, format: date-time }
@@ -288,6 +299,7 @@ components:
       required: [canManage, providers, defaultModel]
       properties:
         canManage: { type: boolean }
+        canAddPersonal: { type: boolean, description: 调用者可以添加自己的提供商（工作台带 spaceId 时） }
         providers: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ModelProvider' } }
         defaultModel:
           oneOf:

@@ -59,7 +59,10 @@ export interface paths {
          * @description server（`sub: server`、`typ: model-provider`）调用。`op: models`：网关按 `tenantId` 在 RLS 下读提供商行（Base URL、类型）与本租户
          *     路径的密钥，`GET {base}/models`，只返回模型 id（≤ 500 个、每个 ≤ 128 字符）。`op: test`：按 `tenantId` 读目录行 `model`（及其
          *     提供商或部署后端）与密钥，`POST {base}/chat/completions` 发常量请求（`ping`，`max_tokens: 1`，不含租户数据），只返回结果码。
-         *     租户提供商一律按出域处理：`https`（compose-dev 除外）、每次连接只交给套接字公网地址（compose-dev 只拒绝链路本地与未指定）、不跟随
+         *     `op: backend-models`（2026-11-27）：平台提供的行经它的一个目录模型 `model` 取部署后端的地址与密钥（与 `op: test` 相同），
+         *     `GET {base}/models`。`op: member-models`（2026-11-27）：成员自己的提供商（`providerId`），只在 `memberId` 是其所属成员时取 Base URL
+         *     与密钥 `kv/guling/<租户>/models/tp-m-<id>`；成员自己的模型（`mp-<id>.<模型>`）的 `op: test` 同样核对 `memberId`。
+         *     租户提供商与成员提供商一律按出域处理：`https`（compose-dev 除外）、每次连接只交给套接字公网地址（compose-dev 只拒绝链路本地与未指定）、不跟随
          *     重定向。部署关闭出域（`EGRESS_ENABLED=false`）时 `code: egress-off`。提供商的响应正文从不返回、不记日志；密钥从不出现在响应与日志中。
          *
          */
@@ -113,11 +116,16 @@ export interface components {
             /** Format: uuid */
             tenantId: string;
             /** @enum {string} */
-            op: "models" | "test";
-            /** @description op=models 必填 */
+            op: "models" | "member-models" | "backend-models" | "test";
+            /** @description op=models（租户提供商 id）与 op=member-models（成员提供商 id，8 位小写字母数字）必填 */
             providerId?: string;
-            /** @description op=test 必填（目录模型名） */
+            /** @description op=test 与 op=backend-models 必填（目录模型名，或成员自己的模型 mp-<id>.<模型>） */
             model?: string;
+            /**
+             * Format: uuid
+             * @description 2026-11-27：server 代表的成员；op=member-models 与 mp- 模型的 op=test 必填，其他操作不得出现。网关核对该成员拥有该提供商，否则 code=not-found
+             */
+            memberId?: string;
         };
         ProviderProbeResponse: {
             ok: boolean;

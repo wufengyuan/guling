@@ -1,14 +1,15 @@
 // Spec 054: ModelProviderService — who may manage, write-only keys, audit fail-closed, https, managed catalog rows,
 // tests and the member's default model. In-memory adapters; synthetic data only (the "keys" are made-up strings).
 import { describe, expect, it } from 'vitest';
-import { ConsoleService, DomainError, ModelProviderService, type AuditEvent, type ModelCatalogStore, type ModelEntry, type ModelProviderStore, type Principal, type ProviderRecord, type ProviderStatusRecord } from '../src/index.ts';
+import { ConsoleService, DomainError, ModelProviderService, type AuditEvent, type MemberProviderRecord, type MemberProviderStore, type ModelCatalogStore, type ModelEntry, type ModelProviderStore, type Principal, type ProviderRecord, type ProviderStatusRecord } from '../src/index.ts';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 const SPACE = '33333333-3333-4333-8333-333333333333';
 const SECRET = 'sk-synthetic-0123456789';
 const admin = (tenantId = A): Principal => ({ tenantId, memberId: '44444444-4444-4444-8444-444444444444', tenantRoles: ['tenant_admin'], spaceRoles: new Map() }) as unknown as Principal;
-const member = (tenantId = A): Principal => ({ tenantId, memberId: '55555555-5555-4555-8555-555555555555', tenantRoles: [], spaceRoles: new Map([[SPACE, ['member']]]) }) as unknown as Principal;
+const member = (tenantId = A, memberId = '55555555-5555-4555-8555-555555555555'): Principal => ({ tenantId, memberId, tenantRoles: [], spaceRoles: new Map([[SPACE, ['member']]]) }) as unknown as Principal;
+const nurse = () => member(A, '66666666-6666-4666-8666-666666666666');
 
 const of = <T>(m: Map<string, T>, t: string) => [...m].filter(([k]) => k.startsWith(`${t}/`)).map(([, v]) => v);
 
@@ -17,6 +18,8 @@ function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type:
   const statuses = new Map<string, ProviderStatusRecord>();
   const defaults = new Map<string, string>();
   const overrides = new Set<string>();
+  const platform = new Set<string>();
+  const mine = new Map<string, MemberProviderRecord & { tenantId: string }>(); // by id
   const catalog = new Map<string, ModelEntry>(); // `${tenant}/${name}`
   catalog.set(`${A}/claude`, { name: 'claude', backend: 'claude-gate', backendModel: 'claude-sonnet-4-5', egress: true, keyRef: `openbao:kv/guling/${A}/models/claude`, updatedAt: new Date() });
   const audits: AuditEvent[] = [];
@@ -50,7 +53,28 @@ function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type:
     setDefaultModel: async (t, m, model) => void (model === null ? defaults.delete(`${t}/${m}`) : defaults.set(`${t}/${m}`, model)),
     backendKeys: async (t) => [...overrides].filter((k) => k.startsWith(`${t}/`)).map((k) => k.slice(t.length + 1)),
     setBackendKey: async (t, b) => void overrides.add(`${t}/${b}`),
+    platformModels: async (t) => [...platform].filter((k) => k.startsWith(`${t}/`)).map((k) => k.slice(t.length + 1)),
+    addPlatformModel: async (t, n) => void platform.add(`${t}/${n}`),
+    removePlatformModel: async (t, n) => void platform.delete(`${t}/${n}`),
   };
+  const own = (t: string, m: string) => [...mine.values()].filter((r) => r.tenantId === t && r.memberId === m);
+  const members: MemberProviderStore = {
+    list: async (t, m) => own(t, m),
+    lock: async (t, m, id) => own(t, m).find((r) => r.id === id),
+    insert: async (t, m, r) => {
+      const rec = { ...r, tenantId: t, memberId: m, keyVersion: 1, updatedAt: new Date() };
+      mine.set(r.id, rec);
+      return rec;
+    },
+    update: async (t, m, id, patch) => {
+      const cur = own(t, m).find((r) => r.id === id)!;
+      const next = { ...cur, ...(patch.displayName ? { displayName: patch.displayName } : {}), ...(patch.baseUrl ? { baseUrl: patch.baseUrl } : {}), ...(patch.models ? { models: patch.models } : {}), keyVersion: cur.keyVersion + (patch.bumpKey ? 1 : 0) };
+      mine.set(id, next);
+      return next;
+    },
+    remove: async (t, m, id) => void (own(t, m).some((r) => r.id === id) && mine.delete(id)),
+  };
+  let ids = 0;
   const models: ModelCatalogStore = {
     list: async (t) => of(catalog, t),
     upsert: async (t, e) => {
@@ -88,8 +112,12 @@ function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type:
         }),
     probe: {
       models: async (t, id) => (probeCalls.push(`models:${t}:${id}`), over.probe ?? { ok: true, code: 'ok', models: ['deepseek-chat', 'deepseek-reasoner'] }),
-      test: async (t, m) => (probeCalls.push(`test:${t}:${m}`), over.probe ?? { ok: true, code: 'ok', ms: 12 }),
+      test: async (t, m, who) => (probeCalls.push(`test:${t}:${m}${who === undefined ? '' : `:${who}`}`), over.probe ?? { ok: true, code: 'ok', ms: 12 }),
+      backendModels: async (t, m) => (probeCalls.push(`backend-models:${t}:${m}`), over.probe ?? { ok: true, code: 'ok', models: ['claude-opus-4-1', 'claude-haiku-4-5'] }),
+      memberModels: async (t, id, who) => (probeCalls.push(`member-models:${t}:${id}:${who}`), over.probe ?? { ok: true, code: 'ok', models: ['gpt-x'] }),
     },
+    members,
+    newId: () => `own0000${++ids}`,
     tenancy: { assertCanEnterSpace: async (p, spaceId) => (spaceId === SPACE && p.tenantId === A ? undefined : Promise.reject(new DomainError('forbidden', 'no'))), spacesOf: async (t) => (t === A ? [{ id: SPACE, name: '门诊' }] : []) },
     available: async (t) => ({ ids: ['claude', ...of(catalog, t).filter((m) => m.backend.startsWith('tp-')).map((m) => m.name)], spaceDefault: 'claude' }),
     backends: new Map([['claude-gate', { egress: true, ...(over.platformAuth === undefined ? {} : { auth: over.platformAuth }) }]]),
@@ -97,7 +125,7 @@ function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type:
     log: (e) => void logs.push(e),
   });
   const consoleSvc = new ConsoleService({ configs: {} as never, models, auditQuery: {} as never, audit, backends: new Map([['claude-gate', { egress: true }]]) });
-  return { svc, consoleSvc, providers, catalog, statuses, audits, logs, keyWrites, keyDeletes, probeCalls };
+  return { svc, consoleSvc, providers, catalog, statuses, audits, logs, keyWrites, keyDeletes, probeCalls, platform, mine };
 }
 
 const input = { kind: 'deepseek', displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', apiKey: SECRET, confirmEgress: true };
@@ -269,5 +297,94 @@ describe('规格 054 模型提供商服务', () => {
     await expect(t.consoleSvc.putModel(admin(), { name: 'deepseek.deepseek-chat', backend: 'claude-gate', backendModel: 'x', egress: true, keyRef: null })).rejects.toMatchObject({ publicCode: 'provider-managed' });
     await expect(t.consoleSvc.removeModel(admin(), 'deepseek.deepseek-chat')).rejects.toMatchObject({ publicCode: 'provider-managed' });
     await expect(t.svc.update(admin(), 'claude-gate', { displayName: 'x' })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+  });
+
+  it('2026-11-27 成员添加自己的提供商：只写密钥 tp-m-<id>，只本人可见、可管理；管理员与其他成员 404，看不到', async () => {
+    const t = setup();
+    const doctor = member();
+    const v = await t.svc.create(doctor, { ...input, scope: 'personal', models: ['deepseek-chat'], confirmEgress: undefined });
+    expect(v).toMatchObject({ key: 'mp-own00001', source: 'personal', baseUrl: 'https://api.deepseek.com/v1', models: [{ name: 'mp-own00001.deepseek-chat', egress: true }] });
+    expect(t.keyWrites).toEqual([{ tenantId: A, name: 'tp-m-own00001', apiKey: SECRET }]);
+    expect(t.catalog.has(`${A}/mp-own00001.deepseek-chat`)).toBe(false); // never a catalogue row
+    expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.created', target: 'mp-own00001', actor: doctor.memberId, after: { scope: 'member' } });
+    const mineView = await t.svc.view(doctor, SPACE);
+    expect(mineView).toMatchObject({ canManage: false, canAddPersonal: true });
+    expect(mineView.providers.filter((p) => p.source === 'personal').map((p) => p.key)).toEqual(['mp-own00001']);
+    // Admin and another member: not visible, not manageable (404 — indistinguishable from missing), never their key.
+    for (const p of [admin(), nurse()]) {
+      expect((await t.svc.view(p, SPACE)).providers.some((x) => x.source === 'personal')).toBe(false);
+      await expect(t.svc.update(p, 'mp-own00001', { displayName: 'x' })).rejects.toMatchObject({ code: 'not-found' });
+      await expect(t.svc.remove(p, 'mp-own00001')).rejects.toMatchObject({ code: 'not-found' });
+      await expect(t.svc.test(p, 'mp-own00001')).rejects.toMatchObject({ code: 'not-found' });
+      await expect(t.svc.discover(p, 'mp-own00001')).rejects.toMatchObject({ code: 'not-found' });
+      await expect(t.svc.setDefaultModel(p, SPACE, 'mp-own00001.deepseek-chat')).rejects.toMatchObject({ code: 'invalid' });
+    }
+    await expect(t.svc.view(member(B), SPACE)).rejects.toMatchObject({ code: 'forbidden' });
+    expect(JSON.stringify([v, t.audits, t.logs, mineView])).not.toContain(SECRET);
+    // A member still cannot add a tenant provider.
+    await expect(t.svc.create(doctor, { ...input, scope: 'tenant' })).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('2026-11-27 成员的提供商：发现、测试只以本人名义；默认模型可选它；删除清掉密钥、状态与默认模型', async () => {
+    const t = setup();
+    const doctor = member();
+    await t.svc.create(doctor, { ...input, scope: 'personal' });
+    expect(await t.svc.discover(doctor, 'mp-own00001')).toMatchObject({ ok: true, models: ['gpt-x'] });
+    await t.svc.update(doctor, 'mp-own00001', { models: ['gpt-x'] });
+    expect(await t.svc.test(doctor, 'mp-own00001')).toMatchObject({ state: 'ok', model: 'mp-own00001.gpt-x' });
+    expect(t.probeCalls).toEqual([`member-models:${A}:own00001:${doctor.memberId}`, `test:${A}:mp-own00001.gpt-x:${doctor.memberId}`]);
+    expect(t.audits.filter((a) => a.target === 'mp-own00001').map((a) => a.type)).toEqual(['model-provider.created', 'model-provider.discovered', 'model-provider.updated', 'model-provider.test-requested', 'model-provider.tested']);
+    expect(await t.svc.setDefaultModel(doctor, SPACE, 'mp-own00001.gpt-x')).toBe('mp-own00001.gpt-x');
+    // Host change without a new key: refused (the stored key never follows the provider to another origin).
+    await expect(t.svc.update(doctor, 'mp-own00001', { baseUrl: 'https://attacker.example.test/v1' })).rejects.toMatchObject({ publicCode: 'provider-key-required' });
+    await expect(t.svc.update(doctor, 'mp-own00001', { baseUrl: 'http://api.deepseek.com/v1', apiKey: 'sk-synthetic-new-1' })).rejects.toMatchObject({ publicCode: 'provider-url-invalid' });
+    await t.svc.remove(doctor, 'mp-own00001');
+    expect(t.keyDeletes).toEqual(['tp-m-own00001']);
+    expect(t.statuses.size).toBe(0);
+    expect((await t.svc.view(doctor, SPACE)).defaultModel).toBeNull();
+    expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.deleted', after: { scope: 'member' } });
+  });
+
+  it('2026-11-27 成员的提供商：审计失败拒绝且不写密钥；密钥服务不可用 503；未允许出域时不发现、不测试', async () => {
+    const noAudit = setup({ auditFails: () => true });
+    await expect(noAudit.svc.create(member(), { ...input, scope: 'personal' })).rejects.toMatchObject({ publicCode: 'audit-unavailable' });
+    expect(noAudit.keyWrites).toEqual([]);
+    await expect(setup({ keyFails: true }).svc.create(member(), { ...input, scope: 'personal' })).rejects.toMatchObject({ publicCode: 'credential-store-unavailable' });
+    await expect(setup({ noKeys: true }).svc.create(member(), { ...input, scope: 'personal' })).rejects.toMatchObject({ publicCode: 'credential-store-unavailable' });
+    const off = setup({ egress: false });
+    await off.svc.create(member(), { ...input, scope: 'personal', models: ['m'] });
+    expect(await off.svc.discover(member(), 'mp-own00001')).toMatchObject({ ok: false, code: 'egress-off' });
+    expect(await off.svc.test(member(), 'mp-own00001')).toMatchObject({ state: 'failed', code: 'egress-off' });
+    expect(off.probeCalls).toEqual([]);
+  });
+
+  it('2026-11-27 平台行添加模型：同一后端与密钥引用，出域须确认；平台配置的行不动；发现经它的目录模型', async () => {
+    const t = setup({ platformAuth: 'tenant' });
+    expect(await t.svc.discover(admin(), 'claude-gate')).toMatchObject({ ok: true, models: ['claude-opus-4-1', 'claude-haiku-4-5'] });
+    expect(t.probeCalls).toEqual([`backend-models:${A}:claude`]);
+    await expect(t.svc.update(admin(), 'claude-gate', { models: ['claude-opus-4-1'] })).rejects.toMatchObject({ publicCode: 'egress-confirmation-required' });
+    const v = await t.svc.update(admin(), 'claude-gate', { models: ['claude-sonnet-4-5', 'claude-opus-4-1'], confirmEgress: true });
+    expect(v.models).toEqual([{ name: 'claude', backendModel: 'claude-sonnet-4-5', egress: true }, { name: 'claude-opus-4-1', backendModel: 'claude-opus-4-1', egress: true, custom: true }]);
+    expect(t.catalog.get(`${A}/claude-opus-4-1`)).toMatchObject({ backend: 'claude-gate', egress: true, keyRef: `openbao:kv/guling/${A}/models/claude` });
+    expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.updated', target: 'claude-gate', after: { modelsAdded: 1, affectedSpaces: [SPACE] } });
+    // Members see it as usable (it is in every space's profile) — removal leaves the configured row.
+    await t.svc.update(admin(), 'claude-gate', { models: [] });
+    expect([...t.catalog.keys()]).toEqual([`${A}/claude`]);
+    expect(t.platform.size).toBe(0);
+    // A name another catalogue entry holds; members; base URL: refused.
+    await t.svc.create(admin(), { ...input, models: ['deepseek-chat'] });
+    await expect(t.svc.update(admin(), 'claude-gate', { models: ['mp-x'], confirmEgress: true })).rejects.toMatchObject({ publicCode: 'provider-invalid' });
+    await expect(t.svc.update(member(), 'claude-gate', { models: ['claude-opus-4-1'] })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(t.svc.update(admin(), 'claude-gate', { baseUrl: 'https://x.test/v1' })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+    // Security review M2: never new models on the platform's own key (auth: platform).
+    const platformKey = setup({ platformAuth: 'platform' });
+    await expect(platformKey.svc.update(admin(), 'claude-gate', { models: ['claude-opus-4-1'], confirmEgress: true })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+    expect([...platformKey.catalog.keys()]).toEqual([`${A}/claude`]);
+  });
+
+  it('2026-11-27 控制台目录不能使用 mp- 名称或成员个人密钥路径', async () => {
+    const t = setup();
+    await expect(t.consoleSvc.putModel(admin(), { name: 'mp-own00001.x', backend: 'claude-gate', backendModel: 'x', egress: true, keyRef: null })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+    await expect(t.consoleSvc.putModel(admin(), { name: 'stolen', backend: 'claude-gate', backendModel: 'x', egress: true, keyRef: `openbao:kv/guling/${A}/models/tp-m-own00001` })).rejects.toMatchObject({ publicCode: 'provider-managed' });
   });
 });

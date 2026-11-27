@@ -44,6 +44,7 @@ export function parseModelBackends(raw: unknown, env: BackendEnv): ModelBackends
     if (!BACKEND_NAME.test(name)) throw new Error(`model backend ${JSON.stringify(name.slice(0, 40))}: name must match ${BACKEND_NAME.source}`);
     // Spec 054: `tp-` names are tenant-added providers (always egress); the deployment file may not declare one.
     if (name.startsWith('tp-')) throw new Error(`model backend ${name}: the tp- prefix is reserved for tenant model providers`);
+    if (name.startsWith('mp-')) throw new Error(`model backend ${name}: the mp- prefix is reserved for members' own model providers`);
     if (!isObject(b)) throw new Error(`model backend ${name}: must be an object`);
     for (const k of Object.keys(b)) if (!KEYS.has(k)) throw new Error(`model backend ${name}: unknown field ${k.slice(0, 40)}`);
     const { kind, url, egress, auth, caFile, imageInput } = b;
