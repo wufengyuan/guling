@@ -2,7 +2,7 @@
 // The archive is never parsed here: the bytes are sliced at the intake report's offset and length and accepted only when
 // the whole archive's SHA-256 and the slice's integrity value match the stored ones (fail closed). The package is the npm
 // tarball intake and the market keep, unchanged, so `dsh plugin add <file>` / `npm install <file>` installs it.
-import { createHash } from 'node:crypto';
+import { integrityOf, sha256Hex } from '../dsh-plugins/archive.ts';
 import { DomainError } from '../errors.ts';
 
 export interface ExportedPackage {
@@ -40,11 +40,11 @@ export function packFileName(name: string, version: string): string {
  * offsets). Any mismatch — archive hash, missing root entry, slice out of range, integrity — refuses with `package-unavailable`.
  */
 export function rootPackageOf(archive: Buffer, sha256: string, packages: readonly unknown[] | null | undefined, rootName: string, rootVersion: string): ExportedPackage {
-  if (createHash('sha256').update(archive).digest('hex') !== sha256) throw packageUnavailable();
+  if (sha256Hex(archive) !== sha256) throw packageUnavailable();
   const root = (packages ?? []).filter(isRef).find((p) => p.name === rootName && p.version === rootVersion);
   if (root === undefined || root.offset < 0 || root.length <= 0 || root.offset + root.length > archive.length) throw packageUnavailable();
   const bytes = Buffer.from(archive.subarray(root.offset, root.offset + root.length));
-  const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+  const integrity = integrityOf(bytes);
   if (integrity !== root.integrity) throw packageUnavailable();
   return { fileName: packFileName(rootName, rootVersion), integrity, bytes };
 }
