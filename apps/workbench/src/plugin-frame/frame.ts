@@ -131,6 +131,15 @@ async function parseRpcMultipart(response: Response): Promise<{ rpcId: string; r
   }
   return { rpcId: full.rpcId, result: { ok: true, value: root.value } };
 }
+/**
+ * An RPC correlation id. `crypto.randomUUID` exists only in secure contexts: on a plain-http deployment (the test server
+ * http://<ip>:18180) every plugin backend call failed with "crypto.randomUUID is not a function"; `getRandomValues`
+ * is available everywhere.
+ */
+function rpcIdOf(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
 const connection = {
   isLoopback: false,
   interactions: undefined,
@@ -139,7 +148,7 @@ const connection = {
   rpc: {
     async call(channel: string, endpoint: string, payload: unknown, signal?: AbortSignal): Promise<RpcResult> {
       if (typeof channel !== 'string' || typeof endpoint !== 'string' || !RPC_CHANNEL.test(channel) || endpoint.split('/').some((x) => x === '' || x === '.' || x === '..' || !RPC_SEGMENT.test(x))) throw new Error(`connection: invalid RPC target ${JSON.stringify(`${channel}/${endpoint}`)}`);
-      const rpcId = crypto.randomUUID();
+      const rpcId = rpcIdOf();
       const response = await window.fetch(`${channel}/${endpoint}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload }), ...(signal === undefined ? {} : { signal }) });
       if (!response.ok) throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`);
       const multipart = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'multipart/form-data';
