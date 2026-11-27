@@ -5,5 +5,5 @@ export interface AuthoringApi {
   service: AuthoringService;
   /** Spec 053: "修改此插件" (absent: 503 `authoring-unavailable`). */
   fork?: PluginForkService;
-  market: Pick<MarketService, 'reviewerCandidates' | 'authorVersions' | 'authorVersion'>;
+  market: Pick<MarketService, 'reviewerCandidates' | 'authorVersions' | 'authorVersion' | 'authorVersionPackage'>;
 }

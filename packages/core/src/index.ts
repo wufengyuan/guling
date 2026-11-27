@@ -272,6 +272,7 @@ export * from './authoring/draft-decision.ts';
 // through the `@guling/core/archive-build` subpath; host-side code never gets the packing / resolution functions.
 export * from './authoring/authoring-service.ts';
 export * from './authoring/plugin-fork.ts';
+export * from './authoring/package-export.ts';
 export * as dataPlugins from './data-plugins/index.ts';
 export { processDataResult, parseLossless, credentialEchoes, mountIdOf, sandboxKeyOf, mountUrlOf, mountPathOf, dataMountsOf, dataDisabledRowsOf, parseDataDeclaration, decideDataIntake, dataIntakeProblems, judgeResolution, validHostname, deniedSet, pinsProblem, deploymentGate, sandboxPortOf, effectiveRoles, toolSignature, confirmationProblem, toolDescriptorOf, type DataDeclaration, type DataServerDecl, type DataToolDecl, type DataToolDescriptor, type DataToolRef, type CompositionArchive, type DataMount, type RawDataResult, type DataMountContext, type DataMountSource, type DataInvoker, type RateLimiter as DataRateLimiter, type DenialThrottle, type DataCallTarget, DataInvokerError, DataPluginService, DataRunnerError, type DataPluginRepository, type DataInstall, type DataRunnerControl } from './data-plugins/index.ts';
 export { cryptoSuiteInfo, type CryptoInfoSource, type CryptoSuiteState } from './crypto-info.ts';

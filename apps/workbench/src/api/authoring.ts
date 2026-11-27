@@ -1,7 +1,7 @@
 // Spec 043 (AC1, AC6, AC9–AC11, AC13): the workbench's authoring calls (same-origin `/api/authoring/*` only). Types come
 // from the generated `authoring.yaml` contract.
 import type { AuthoringComponents, AuthoringOperations, InternalComponents } from '@guling/contracts';
-import { request } from './client.ts';
+import { request, requestBinary } from './client.ts';
 
 type S = AuthoringComponents['schemas'];
 export type AuthoringSession = S['AuthoringSession'];
@@ -19,6 +19,28 @@ export type SubmitInput = { sessionId: string; path: string; entry: { title: str
 
 const enc = encodeURIComponent;
 
+/** The server's `npm pack` file name from Content-Disposition, accepted only when it is a plain `.tgz` name. */
+export function tgzFileName(disposition: string | null): string {
+  const m = /filename="?([^";]+)"?/i.exec(disposition ?? '');
+  const name = m?.[1]?.trim() ?? '';
+  return /^[A-Za-z0-9._~-]{1,214}\.tgz$/.test(name) ? name : 'plugin.tgz';
+}
+
+async function downloadPackage(path: string): Promise<string> {
+  const { blob, headers } = await requestBinary(path);
+  const fileName = tgzFileName(headers.get('content-disposition'));
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  return fileName;
+}
+
 export const authoring = {
   createSession: (spaceId: string) => request<AuthoringSession>('POST', '/api/authoring/sessions', { spaceId }),
   /** Spec 053: "修改此插件" — the installed version (of the personal session's instance) as a draft in a new authoring session. */
@@ -29,6 +51,10 @@ export const authoring = {
   reset: (sessionId: string) => request<unknown>('POST', `/api/authoring/sessions/${enc(sessionId)}/reset`, { confirm: true }),
   draft: (draftId: string) => request<Draft>('GET', `/api/authoring/drafts/${enc(draftId)}`),
   discardDraft: (draftId: string) => request<void>('DELETE', `/api/authoring/drafts/${enc(draftId)}`),
+  /** "导出插件包": the draft's npm package (`.tgz`, unchanged) as a file download. */
+  exportDraftPackage: (draftId: string) => downloadPackage(`/api/authoring/drafts/${enc(draftId)}/package`),
+  /** "导出插件包" of the caller's own submitted version. */
+  exportSubmissionPackage: (versionId: string) => downloadPackage(`/api/authoring/submissions/${enc(versionId)}/package`),
   reviewerCandidates: (spaceId: string) => request<ReviewerCandidates>('GET', `/api/authoring/reviewer-candidates?spaceId=${enc(spaceId)}`),
   submissions: () => request<SubmissionList>('GET', '/api/authoring/submissions'),
   submit: (body: SubmitInput) => request<Draft>('POST', '/api/authoring/submissions', body),

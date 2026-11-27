@@ -13,6 +13,8 @@ import type { ForkInfo } from '../events/types.ts';
 
 const T = zh.authoring;
 const STATE_COLOR: Record<string, string> = { packing: 'processing', scanning: 'processing', ready: 'green', rejected: 'red', submitted: 'blue', discarded: 'default' };
+/** Submission states whose package can be exported (matches the server; never a rejected or revoked version). */
+const EXPORTABLE = new Set(['needs-decision', 'pending-review', 'returned', 'published', 'withdrawn']);
 const fail = (e: unknown) => void message.error(e instanceof ApiError ? e.message : String(e));
 
 /**
@@ -67,6 +69,21 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
     try {
       await authoring.discardDraft(d.id);
       refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  // "导出插件包": the stored npm package, unchanged (installable in DSH with 插件 › 添加插件 or `dsh plugin add <file>`).
+  const exportDraft = async (d: Draft) => {
+    try {
+      void message.success(`已导出 ${await authoring.exportDraftPackage(d.id)}`);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const exportSubmission = async (versionId: string) => {
+    try {
+      void message.success(`已导出 ${await authoring.exportSubmissionPackage(versionId)}`);
     } catch (e) {
       fail(e);
     }
@@ -176,6 +193,11 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
               {d.rootName ? <span className="gl-mono">{d.rootName}</span> : null}
               {d.sha256 ? <span className="gl-mono gl-meta">{d.sha256.slice(0, 12)}</span> : null}
               <Tag color={STATE_COLOR[d.state] ?? 'default'}>{T.state[d.state] ?? d.state}</Tag>
+              {d.state === 'ready' || d.state === 'submitted' ? (
+                <Button size="small" type="link" data-testid="draft-export" title={T.exportPackageHint} onClick={() => void exportDraft(d)}>
+                  {T.exportPackage}
+                </Button>
+              ) : null}
               <Button size="small" type="link" data-testid="draft-remove" onClick={() => void remove(d)}>
                 {T.remove}
               </Button>
@@ -226,6 +248,11 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
                 <Tag data-testid="submission-state">{T.submissionState[s.state] ?? s.state}</Tag>
                 {s.reviewerName ? <span>{s.reviewerName}</span> : null}
                 {s.decisionComment ? <span>{s.decisionComment}</span> : null}
+                {s.versionId && EXPORTABLE.has(s.state) ? (
+                  <Button size="small" type="link" data-testid="submission-export" title={T.exportPackageHint} onClick={() => void exportSubmission(s.versionId!)}>
+                    {T.exportPackage}
+                  </Button>
+                ) : null}
                 {(s.codes ?? []).length > 0 ? <DraftFailure d={s} /> : null}
               </Space>
             </div>

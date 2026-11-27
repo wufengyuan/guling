@@ -14,6 +14,7 @@ import { DomainError } from '../errors.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import { lockOrder, PLATFORM_LOCK, tenantLock } from './conflicts.ts';
 import { detailSha256 } from './intake-decision.ts';
+import { packageUnavailable, rootPackageOf, type ExportedPackage } from '../authoring/package-export.ts';
 import { IntakeHostError, type CatalogVersion, type EntryInput, type IntakeHost, type PackageDecisionListRow, type PlatformMarketRepository, type PlatformReviewTrialTarget, type TenantMarketRepository, type VersionContent, type VersionMeta } from './ports.ts';
 import { RETRYABLE_REJECT_CODES, type MarketSource, type Triple } from './types.ts';
 
@@ -392,6 +393,26 @@ export class MarketService {
       const { content, promotedVersionId: _x, ...meta } = v;
       return { meta: { ...meta, reviewerId: meta.fallbackReview ? null : meta.reviewerId, reviewerName: meta.fallbackReview ? MarketService.FALLBACK.displayName : null }, content, decisionComment: ((v as unknown as { decisionComment?: string | null }).decisionComment ?? null) };
     });
+  }
+
+  /**
+   * "导出插件包" of the caller's own authored version (grant, same visibility as `authorVersion`): the root package sliced
+   * from the market archive at intake's offsets, checked against the version hash and the package integrity.
+   */
+  async authorVersionPackage(p: Principal, versionId: string): Promise<ExportedPackage> {
+    const { meta, content } = await this.authorVersion(p, versionId);
+    // Never a rejected or (security) revoked version, nor one whose intake has not finished.
+    if (!['needs-decision', 'pending-review', 'returned', 'published', 'withdrawn'].includes(meta.state) || content === null || meta.version === null || content.packages.length === 0) throw packageUnavailable();
+    const archive = await this.tx.inTenant(p.tenantId, () => this.tenantRepo.archive(p.tenantId, meta.sha256));
+    const pkg = rootPackageOf(archive, meta.sha256, content.packages, meta.packageName, meta.version);
+    try {
+      await this.tx.inTenant(p.tenantId, async () => {
+        await this.audit.record({ type: 'authoring.package-exported', tenantId: p.tenantId, actor: p.memberId, target: versionId, after: { source: 'version', versionId, sha256: meta.sha256, integrity: pkg.integrity, bytes: pkg.bytes.length } });
+      });
+    } catch (error) {
+      throw new DomainError('unavailable', '审计暂不可用，操作未生效', { publicCode: 'audit-unavailable', cause: error });
+    }
+    return pkg;
   }
 
   async listTenantVersions(p: Principal, state?: string): Promise<VersionMeta[]> {

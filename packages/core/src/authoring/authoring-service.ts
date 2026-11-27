@@ -13,6 +13,7 @@ import { cryptoUnavailable, type TenantHmac } from '../envelope/ports.ts';
 import type { PlatformReviewTrialTarget } from '../market/ports.ts';
 import type { IntakeReport, Triple } from '../market/types.ts';
 import { decideDraft, type DraftFinding } from './draft-decision.ts';
+import { packageUnavailable, rootPackageOf, type ExportedPackage } from './package-export.ts';
 import { resolveWorkspacePath } from './paths.ts';
 
 export type PackResult = { ok: true; bytes: Buffer; served: { name: string; version: string }[] } | { ok: false; code: string; items: string[] };
@@ -128,6 +129,8 @@ export interface DraftStore {
   /** Inside the member transaction only (joins it): the draft row's hash and size and its chunks in order (L1). */
   storedArchive?(tenantId: string, id: string): Promise<{ sha256: string | null; bytes: number | null; chunks: Buffer[] } | undefined>;
   discard(tenantId: string, memberId: string, id: string): Promise<boolean>;
+  /** The draft's stored archive bytes (member scope; undefined when it has none). */
+  bytes?(tenantId: string, memberId: string, id: string): Promise<Buffer | undefined>;
   trialRows(tenantId: string, memberId: string, instanceId: string): Promise<TrialRowView[]>;
   dependencyTriples(tenantId: string, memberId: string, triples: Triple[]): Promise<(Triple & { inView: boolean; accepted: boolean })[]>;
   reservedNames(tenantId: string, names: string[]): Promise<string[]>;
@@ -160,6 +163,8 @@ export interface DraftView {
   observedRows: Record<string, string[]> | null;
   versionId: string | null;
   createdAt: Date;
+  /** The intake package list (with offsets) of a ready / submitted draft; read only by the package export. */
+  packages?: unknown[] | null;
 }
 
 /** MarketService part (structural). */
@@ -531,6 +536,21 @@ export class AuthoringService {
     const d = await this.drafts.get(p.tenantId, p.memberId, draftId);
     if (d === undefined) throw draftNotFound();
     return d;
+  }
+
+  /**
+   * "导出插件包" (grant): the author's own ready / submitted draft's root package, sliced from its stored bytes and checked
+   * against the draft's hash and the package's integrity (`rootPackageOf`). Audit first; no audit, no export.
+   */
+  async exportPackage(p: Principal, draftId: string): Promise<ExportedPackage> {
+    const d = await this.drafts.get(p.tenantId, p.memberId, draftId);
+    if (d === undefined) throw draftNotFound();
+    if ((d.state !== 'ready' && d.state !== 'submitted') || d.sha256 === null || d.rootName === null || d.rootVersion === null || this.drafts.bytes === undefined) throw packageUnavailable();
+    const archive = await this.drafts.bytes(p.tenantId, p.memberId, draftId);
+    if (archive === undefined) throw packageUnavailable();
+    const pkg = rootPackageOf(archive, d.sha256, d.packages, d.rootName, d.rootVersion);
+    await this.grant({ type: 'authoring.package-exported', tenantId: p.tenantId, actor: p.memberId, target: draftId, after: { source: 'draft', draftId, sha256: d.sha256, integrity: pkg.integrity, bytes: pkg.bytes.length } });
+    return pkg;
   }
 
   /** Protective: the draft leaves the trial set and loses its bytes; the audit never blocks it. */

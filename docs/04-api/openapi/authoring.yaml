@@ -21,7 +21,7 @@ info:
 
     错误码：400 `invalid`、`path-invalid`、`entry-invalid`、`text-sensitive`、`reviewer-invalid`；401 未登录；403 `authoring-forbidden`（不能进入该空间）、
     `review-trial-forbidden`；404 `session-not-found`、`draft-not-found`、`plugin-not-installed`（规格 053）、`version-not-found`、`trial-not-found`；409 `authoring-needs-local-tools`、
-    `trial-request-invalid`、`entry-owned-by-other`、`version-exists`、`name-version-conflict`、`state-conflict`、`review-trial-build-required`、
+    `trial-request-invalid`、`package-unavailable`（导出插件包：没有可导出的字节）、`entry-owned-by-other`、`version-exists`、`name-version-conflict`、`state-conflict`、`review-trial-build-required`、
     `review-trial-not-allowed`、`review-trial-unavailable`、`review-trial-conflict`（规格 049：平台版本的审核试用）；413 `archive-too-large`；
     429 `authoring-quota`、`authoring-busy`、`submission-quota`、`rate-limited`；503 `authoring-unavailable`、`audit-unavailable`、`plugin-set-unavailable`、`profile-preparation-failed`、
     `intake-unavailable`、`result-too-large`（规格 045：审核人候选超过上限）；授予性动作（创建、试用、提交、审核试用）的审计写入失败 503 `audit-unavailable`（操作不生效）；保护性动作（移除、重置）在审计失败时照常执行并重试审计。
@@ -275,6 +275,33 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/authoring/drafts/{draftId}/package:
+    get:
+      operationId: exportAuthoringDraftPackage
+      x-req: [REQ-PLG-005]
+      tags: [authoring]
+      summary: 导出草稿的插件包（npm 包 .tgz）
+      description: |
+        只对作者本人（他人 404）。草稿须为 `ready` 或 `submitted` 且仍有字节（提交用草稿在提交结束后已删除字节，此时 409 `package-unavailable`）。
+        server 按入库扫描记录的偏移与长度从已存归档中切出根包文件，先核对整个归档的 SHA-256 与根包的完整性值，**不解析、不改动包内容**：
+        返回的就是入库与市场保存的那个 npm 包（`npm pack` 形态的 `.tgz`），可直接用 `dsh plugin add <文件>` 或 `npm install <文件>` 安装。
+        依赖包不在其中（安装时由包管理器按 `package.json` 解析）。写审计 `authoring.package-exported`（授予性动作：审计失败 503 `audit-unavailable`，不导出）。
+      parameters:
+        - $ref: '#/components/parameters/DraftId'
+      responses:
+        '200':
+          description: 根包文件，文件名 `<包名>-<版本>.tgz`（作用域包名的 `@` 去掉、`/` 换成 `-`，同 `npm pack`）
+          headers:
+            X-Guling-Package-Integrity:
+              description: 包文件的完整性值（`sha512-<base64>`，与 `package-lock` / 注册表记录中的一致）
+              schema: { type: string, pattern: '^sha512-[A-Za-z0-9+/]{86}==$' }
+          content:
+            application/gzip:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/authoring/reviewer-candidates:
     get:
       operationId: listAuthoringReviewerCandidates
@@ -389,6 +416,31 @@ paths:
               schema: { $ref: '#/components/schemas/Submission' }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/authoring/submissions/{versionId}/package:
+    get:
+      operationId: exportAuthoringSubmissionPackage
+      x-req: [REQ-PLG-005, REQ-PLG-002]
+      tags: [authoring]
+      summary: 导出本人提交版本的插件包（npm 包 .tgz）
+      description: |
+        只对该版本的提交者（同 `getAuthoringSubmission`，他人 404）。版本须处于 `needs-decision`、`pending-review`、`returned`、`published` 或 `withdrawn` 且有入库结果（含包清单）；被拒、撤销（`revoked`）或仍在入库的版本 409 `package-unavailable`。从市场归档中按入库记录的偏移与长度切出根包，
+        核对归档 SHA-256 与根包完整性值后原样返回（不解析、不改动），形态与 `exportAuthoringDraftPackage` 相同。写审计 `authoring.package-exported`（授予性动作）。
+      parameters:
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        '200':
+          description: 根包文件，文件名 `<包名>-<版本>.tgz`
+          headers:
+            X-Guling-Package-Integrity:
+              description: 包文件的完整性值（`sha512-<base64>`）
+              schema: { type: string, pattern: '^sha512-[A-Za-z0-9+/]{86}==$' }
+          content:
+            application/gzip:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/authoring/review-trials:
     post:
       operationId: createAuthoringReviewTrial

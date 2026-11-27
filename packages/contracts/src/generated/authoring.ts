@@ -153,6 +153,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/authoring/drafts/{draftId}/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 导出草稿的插件包（npm 包 .tgz）
+         * @description 只对作者本人（他人 404）。草稿须为 `ready` 或 `submitted` 且仍有字节（提交用草稿在提交结束后已删除字节，此时 409 `package-unavailable`）。
+         *     server 按入库扫描记录的偏移与长度从已存归档中切出根包文件，先核对整个归档的 SHA-256 与根包的完整性值，**不解析、不改动包内容**：
+         *     返回的就是入库与市场保存的那个 npm 包（`npm pack` 形态的 `.tgz`），可直接用 `dsh plugin add <文件>` 或 `npm install <文件>` 安装。
+         *     依赖包不在其中（安装时由包管理器按 `package.json` 解析）。写审计 `authoring.package-exported`（授予性动作：审计失败 503 `audit-unavailable`，不导出）。
+         *
+         */
+        get: operations["exportAuthoringDraftPackage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/authoring/reviewer-candidates": {
         parameters: {
             query?: never;
@@ -218,6 +242,28 @@ export interface paths {
          * @description 只对该版本的提交者（`origin = authoring`）。状态、拒绝码、入库报告摘要（检查结论、可执行原因、审核提示、敏感数据命中的规则与位置）、兼容的内核版本与审核意见；他人 404。
          */
         get: operations["getAuthoringSubmission"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/authoring/submissions/{versionId}/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 导出本人提交版本的插件包（npm 包 .tgz）
+         * @description 只对该版本的提交者（同 `getAuthoringSubmission`，他人 404）。版本须处于 `needs-decision`、`pending-review`、`returned`、`published` 或 `withdrawn` 且有入库结果（含包清单）；被拒、撤销（`revoked`）或仍在入库的版本 409 `package-unavailable`。从市场归档中按入库记录的偏移与长度切出根包，
+         *     核对归档 SHA-256 与根包完整性值后原样返回（不解析、不改动），形态与 `exportAuthoringDraftPackage` 相同。写审计 `authoring.package-exported`（授予性动作）。
+         *
+         */
+        get: operations["exportAuthoringSubmissionPackage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -691,6 +737,34 @@ export interface operations {
             503: components["responses"]["Error"];
         };
     };
+    exportAuthoringDraftPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draftId: components["parameters"]["DraftId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 根包文件，文件名 `<包名>-<版本>.tgz`（作用域包名的 `@` 去掉、`/` 换成 `-`，同 `npm pack`） */
+            200: {
+                headers: {
+                    /** @description 包文件的完整性值（`sha512-<base64>`，与 `package-lock` / 注册表记录中的一致） */
+                    "X-Guling-Package-Integrity"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
     listAuthoringReviewerCandidates: {
         parameters: {
             query: {
@@ -808,6 +882,34 @@ export interface operations {
             };
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    exportAuthoringSubmissionPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                versionId: components["parameters"]["VersionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 根包文件，文件名 `<包名>-<版本>.tgz` */
+            200: {
+                headers: {
+                    /** @description 包文件的完整性值（`sha512-<base64>`） */
+                    "X-Guling-Package-Integrity"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     createAuthoringReviewTrial: {

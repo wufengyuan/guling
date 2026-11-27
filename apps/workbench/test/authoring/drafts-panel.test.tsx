@@ -2,10 +2,11 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { tgzFileName } from '../../src/api/authoring.ts';
 import { DraftsPanel } from '../../src/authoring/DraftsPanel.tsx';
 import { mockApi, renderWith, SPACE } from '../helpers.tsx';
 import { instance } from '../wb-fixtures.ts';
-import { DRAFT2, SESSION, trialSet } from './fixtures.ts';
+import { DRAFT, DRAFT2, SESSION, trialSet } from './fixtures.ts';
 
 afterEach(() => vi.unstubAllGlobals());
 const routes = { [`GET /api/authoring/sessions/${SESSION}/trials`]: { body: trialSet() }, 'GET /api/authoring/submissions': { body: { submissions: [] } }, 'GET /api/me/instances': { body: [instance({ id: 'pa-1', instanceClass: 'authoring', purpose: 'clinical' })] } };
@@ -25,6 +26,21 @@ describe('规格 043 工作台：草稿面板', () => {
     expect(rows[1]!.textContent).toContain('目录中有凭据、数据、文档或压缩文件');
     expect(rows[1]!.textContent).toContain('plugins/bad/data.CSV');
     expect(screen.getByTestId('restart-authoring')).toBeTruthy();
+  });
+
+  it('REQ-PLG-005 扫描通过的草稿可以导出插件包（.tgz 原样下载），被拒的草稿没有导出', async () => {
+    const calls = mockApi({ ...routes, [`GET /api/authoring/drafts/${DRAFT}/package`]: { body: {} } });
+    const created = vi.fn(() => 'blob:synthetic');
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: created, revokeObjectURL: vi.fn() }));
+    renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} />);
+    const rows = await screen.findAllByTestId('draft-row');
+    expect(within(rows[1]!).queryByTestId('draft-export')).toBeNull();
+    await userEvent.click(within(rows[0]!).getByTestId('draft-export'));
+    await vi.waitFor(() => expect(calls.some((c) => c.key === `GET /api/authoring/drafts/${DRAFT}/package`)).toBe(true));
+    await vi.waitFor(() => expect(created).toHaveBeenCalled());
+    // only a plain npm-pack file name from Content-Disposition is used
+    expect(tgzFileName('attachment; filename="synthetic-bmi-calc-0.1.0.tgz"')).toBe('synthetic-bmi-calc-0.1.0.tgz');
+    expect(tgzFileName('attachment; filename="../x.sh"')).toBe('plugin.tgz');
   });
 
   it('REQ-CH-008 草稿面板说明残留并提供重置创作实例（二次确认）', async () => {

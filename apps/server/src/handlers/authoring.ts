@@ -1,7 +1,7 @@
 // Spec 043: authoring routes (authoring.yaml). Transport only: the authoring service and the market service of the
 // composition root do the work. Without them every operation is refused with 503 `authoring-unavailable` (fail closed).
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { DomainError, type DraftView } from '@guling/core';
+import { DomainError, type DraftView, type ExportedPackage } from '@guling/core';
 import type { AuthoringApi } from '../authoring-api.ts';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
@@ -42,6 +42,17 @@ export function draftDto(d: DraftView): Record<string, unknown> {
   };
 }
 
+/** "导出插件包": the stored npm tarball as an attachment (no-store; the file name is the `npm pack` name). */
+function sendPackage(reply: FastifyReply, pkg: ExportedPackage) {
+  return reply
+    .status(200)
+    .header('content-type', 'application/gzip')
+    .header('content-disposition', `attachment; filename="${pkg.fileName}"`)
+    .header('cache-control', 'no-store')
+    .header('x-guling-package-integrity', pkg.integrity)
+    .send(pkg.bytes);
+}
+
 export function authoringHandlers(deps: ServerDeps): Record<string, Handler> {
   const api = (): AuthoringApi => {
     if (deps.authoring === undefined) throw unavailable();
@@ -74,6 +85,8 @@ export function authoringHandlers(deps: ServerDeps): Record<string, Handler> {
       return reply.status(202).send();
     },
     getAuthoringDraft: async (req) => draftDto(await api().service.draft(p(req), params(req).draftId!)),
+    exportAuthoringDraftPackage: async (req, reply) => sendPackage(reply, await api().service.exportPackage(p(req), params(req).draftId!)),
+    exportAuthoringSubmissionPackage: async (req, reply) => sendPackage(reply, await api().market.authorVersionPackage(p(req), params(req).versionId!)),
     discardAuthoringDraft: async (req, reply) => {
       await api().service.discard(p(req), params(req).draftId!);
       return reply.status(204).send();

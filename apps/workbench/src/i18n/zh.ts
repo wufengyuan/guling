@@ -149,6 +149,8 @@ export const zh = {
     restartNow: '立即重启',
     state: { packing: '打包中', scanning: '扫描中', ready: '扫描通过', rejected: '未通过', submitted: '已提交', discarded: '已移除' } as Record<string, string>,
     remove: '移除',
+    exportPackage: '导出插件包',
+    exportPackageHint: '下载这个插件的 npm 包（.tgz，与市场保存的完全相同），可在 DSH 的 插件 › 添加插件 中导入，或用 dsh plugin add <文件> 安装',
     pathPlaceholder: '工作区中的插件目录，如 plugins/my-plugin',
     tryPath: '试用该目录',
     residue: '移除或替换草稿不会清理它在创作实例中留下的内容。重置创作实例清理内核目录与 HOME，但不清理工作区（/ws）；如需清理工作区，请重置工作区。',

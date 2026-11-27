@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Collapse, Descriptions, Modal, Radio, Select, Space, Switch, Tag, Tooltip, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
+import { authoring } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
 import { market, type EntryDetail, type InstallImpact, type InstallScope, type MyPlugins } from '../api/market.ts';
 import { SafeMarkdown } from '../components/SafeMarkdown.tsx';
@@ -157,6 +158,16 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
   const qc = useQueryClient();
   const detail = useQuery({ queryKey: ['market-entry', source, entryId], queryFn: () => market.entry(source, entryId) });
   const mine = useMyPlugins(spaceId);
+  // "导出插件包": only the caller's own authored versions (the server checks again; others get 404).
+  const subs = useQuery({ queryKey: ['authoring-submissions'], queryFn: authoring.submissions, enabled: source === 'tenant' });
+  const ownVersions = new Set((subs.data?.submissions ?? []).flatMap((x) => (x.versionId ? [x.versionId] : [])));
+  const exportVersion = async (versionId: string) => {
+    try {
+      void message.success(`已导出 ${await authoring.exportSubmissionPackage(versionId)}`);
+    } catch (err) {
+      fail(err);
+    }
+  };
   const [installing, setInstalling] = useState(false);
   const confirm = useConfirmWithImpact();
   const refresh = () => {
@@ -330,6 +341,13 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
             <span className="gl-meta">
               {time(v.publishedAt)} · {T.kernels} {v.kernelVersions.join('、')}
             </span>
+            {ownVersions.has(v.versionId) && v.state !== 'revoked' ? (
+              <Tooltip title={zh.authoring.exportPackageHint}>
+                <Button size="small" type="link" data-testid="detail-export" onClick={() => void exportVersion(v.versionId)}>
+                  {zh.authoring.exportPackage}
+                </Button>
+              </Tooltip>
+            ) : null}
             {installed !== undefined && installed.canManage && v.versionId !== installed.versionId && v.state === 'published' && !v.installSuspended ? (
               <Button size="small" type="link" onClick={() => void confirm.ask(T.updateTo, () => market.updatePreview(installed.installId, v.versionId), async () => (await market.update(installed.installId, v.versionId), refresh()))}>
                 {T.updateTo}

@@ -81,16 +81,16 @@ async function errorOf(res: Response): Promise<ApiError> {
   return new ApiError(res.status, err.code ?? 'error', err.message ?? `请求失败（${res.status}）`, details);
 }
 
-/** A binary download (e.g. a forensic package): JSON request body, the file as a Blob plus the response headers. */
-export async function requestBinary(path: string, body: unknown): Promise<{ blob: Blob; headers: Headers }> {
+/**
+ * A binary download (e.g. a forensic package, a plugin package): POST with a JSON body, or GET without one; the file as a
+ * Blob plus the response headers.
+ */
+export async function requestBinary(path: string, body?: unknown): Promise<{ blob: Blob; headers: Headers }> {
   let res: Response;
   try {
-    res = await fetch(path, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { accept: 'application/octet-stream, application/json', 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    res = await fetch(path, body === undefined
+      ? { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/gzip, application/octet-stream, application/json' } }
+      : { method: 'POST', credentials: 'same-origin', headers: { accept: 'application/octet-stream, application/json', 'content-type': 'application/json' }, body: JSON.stringify(body) });
   } catch {
     throw new ApiError(0, 'network', '网络连接失败，请检查网络后重试');
   }
