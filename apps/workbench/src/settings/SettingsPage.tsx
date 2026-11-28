@@ -8,17 +8,20 @@ import { Alert, Button, Collapse, Descriptions, Empty, Popconfirm, Space, Tag, m
 import { useState, type ReactNode } from 'react';
 import { ApiError, type Me } from '../api/client.ts';
 import { market, type Instance } from '../api/market.ts';
-import { IconBot, IconCpu, IconSettings, IconSliders, IconUser } from '../components/icons.tsx';
+import { IconBot, IconCpu, IconFile, IconSettings, IconSliders, IconUser } from '../components/icons.tsx';
 import { zh } from '../i18n/zh.ts';
 import { RestartControl, useMyInstances } from '../plugins/common.tsx';
 import { useMyPlugins } from '../plugins/PluginsPage.tsx';
 import { ModelProviders } from './ModelProviders.tsx';
 import { BuiltinPlugins } from './BuiltinPlugins.tsx';
 import { AgentPresets } from './AgentPresets.tsx';
+import { MyMemory } from './MyMemory.tsx';
 
 const S = zh.wb.settings;
-type Section = 'account' | 'general' | 'models' | 'builtin' | 'presets';
-const ICON: Record<Section, ReactNode> = { account: <IconUser />, general: <IconSettings />, models: <IconCpu />, builtin: <IconSliders />, presets: <IconBot /> };
+type Section = 'account' | 'general' | 'models' | 'builtin' | 'presets' | 'memory';
+const ICON: Record<Section, ReactNode> = { account: <IconUser />, general: <IconSettings />, models: <IconCpu />, builtin: <IconSliders />, presets: <IconBot />, memory: <IconFile /> };
+/** Spec 056 C (P1): section labels added after the shared i18n table. */
+const EXTRA_LABEL: Partial<Record<Section, string>> = { memory: '我的记忆' };
 
 /** The status of a member's instance in words; a pending plugin change wins over "运行中". */
 export function instanceStatusText(i: Pick<Instance, 'status' | 'pendingComposition' | 'pendingRebuild' | 'preparation'>): string {
@@ -134,14 +137,14 @@ function Account({ me }: { me: Me | undefined }) {
 /** Spec 055: `onAuthoring` opens an authoring session (创造模式); `onFactory` the preset drafts (absent: `factoryReason`). */
 export function SettingsPage({ spaceId, me, initial = 'general', onAuthoring, onFactory, factoryReason }: { spaceId: string; me?: Me; initial?: Section; onAuthoring?: (sessionId: string) => void; onFactory?: () => void; factoryReason?: string }) {
   const [section, setSection] = useState<Section>(initial);
-  const sections: Section[] = ['account', 'general', 'models', 'builtin', 'presets'];
+  const sections: Section[] = ['account', 'general', 'models', 'builtin', 'presets', 'memory'];
   return (
     <div className="gl-settings" data-testid="settings-page">
       <div className="gl-settings-nav" role="tablist" aria-label={S.title}>
         {sections.map((k) => (
           <button key={k} type="button" role="tab" aria-selected={section === k} className={`gl-nav${section === k ? ' is-active' : ''}`} onClick={() => setSection(k)} data-testid={`settings-${k}-tab`}>
             {ICON[k]}
-            <span>{S.sections[k]}</span>
+            <span>{EXTRA_LABEL[k] ?? S.sections[k]}</span>
           </button>
         ))}
       </div>
@@ -150,6 +153,7 @@ export function SettingsPage({ spaceId, me, initial = 'general', onAuthoring, on
         {section === 'general' ? <General spaceId={spaceId} /> : null}
         {section === 'models' ? <ModelProviders spaceId={spaceId} /> : null}
         {section === 'builtin' ? <BuiltinPlugins spaceId={spaceId} /> : null}
+        {section === 'memory' ? <MyMemory spaceId={spaceId} {...(me ? { me } : {})} /> : null}
         {section === 'presets' ? <AgentPresets spaceId={spaceId} {...(onAuthoring ? { onAuthoring } : {})} {...(onFactory ? { onFactory } : {})} {...(factoryReason ? { factoryReason } : {})} /> : null}
       </div>
     </div>

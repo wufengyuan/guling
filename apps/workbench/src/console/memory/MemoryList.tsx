@@ -9,7 +9,9 @@ import { attempt, attemptOk } from '../shared.tsx';
 
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false });
 
-function Item({ item, onChanged }: { item: MemoryItem; onChanged: () => void }) {
+type ExtraAction = { label: string; onClick: (item: MemoryItem) => void };
+
+function Item({ item, onChanged, extra }: { item: MemoryItem; onChanged: () => void; extra?: ExtraAction }) {
   const [editing, setEditing] = useState<string>();
   const save = async () => {
     if (editing === undefined) return;
@@ -26,6 +28,7 @@ function Item({ item, onChanged }: { item: MemoryItem; onChanged: () => void }) 
     }
   };
   const actions = [
+    ...(extra !== undefined && editing === undefined ? [<Button key="extra" size="small" onClick={() => extra.onClick(item)}>{extra.label}</Button>] : []),
     ...(item.canConfirm
       ? [
           <Button key="confirm" size="small" type="primary" onClick={() => void act(() => memoryApi.confirm(item.id, item.revision), '已确认，新会话生效')}>确认</Button>,
@@ -66,7 +69,8 @@ function Item({ item, onChanged }: { item: MemoryItem; onChanged: () => void }) 
   );
 }
 
-export function MemoryList({ scope, spaceId, canManage, title }: { scope: MemoryScope; spaceId?: string; canManage: boolean; title?: string }) {
+/** `extra`: an additional action per item (spec 056 P1: "建议为空间记忆" on personal items). */
+export function MemoryList({ scope, spaceId, canManage, title, extra }: { scope: MemoryScope; spaceId?: string; canManage: boolean; title?: string; extra?: ExtraAction }) {
   const qc = useQueryClient();
   const key = memoryKey(scope, spaceId);
   const items = useQuery({ queryKey: key, queryFn: () => memoryApi.list(scope, spaceId), retry: false });
@@ -99,7 +103,7 @@ export function MemoryList({ scope, spaceId, canManage, title }: { scope: Memory
         <Input value={draft} maxLength={MEMORY_MAX_CHARS} showCount onChange={(e) => setDraft(e.target.value)} placeholder="例如：本科室随访电话统一称'随访专线'" aria-label="新记忆" onPressEnter={() => draft.trim() !== '' && void add()} />
         <Button type="primary" disabled={draft.trim() === ''} onClick={() => void add()}>{canManage ? '添加' : '提出候选'}</Button>
       </Space.Compact>
-      <List size="small" bordered loading={items.isLoading} dataSource={list} locale={{ emptyText: '暂无记忆' }} renderItem={(item) => <Item item={item} onChanged={changed} />} />
+      <List size="small" bordered loading={items.isLoading} dataSource={list} locale={{ emptyText: '暂无记忆' }} renderItem={(item) => <Item item={item} onChanged={changed} {...(extra === undefined ? {} : { extra })} />} />
     </div>
   );
 }
