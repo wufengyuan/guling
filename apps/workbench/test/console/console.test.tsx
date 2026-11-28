@@ -23,13 +23,14 @@ describe('REQ-CH-002 AC1 控制台入口与菜单', () => {
   it('shows menus by role: tenant admin, space owner, auditor', () => {
     mockApi({ 'GET /api/admin/members': { body: [] }, 'GET /api/admin/spaces': { body: [] }, 'GET /api/admin/kernels': { body: { production: 'v', versions: ['v'] } }, 'GET /api/admin/audit?limit=50': { body: [] }, 'GET /api/break-glass?review=pending&limit=200': { body: [] } });
     const { unmount } = renderWith(<ConsoleApp me={withRoles(['tenant_admin']) as never} />);
-    expect(menuLabels()).toEqual(['成员', '空间', '访问授权', '权限说明', '市场审核', '已安装插件', '平台市场开放', '连接器插件', '数据插件', '数据源', '个人实例与名额', '模型目录', 'Agent 审核', '租户设置']);
+    // Spec 056: grouped by the control plane's modules.
+    expect(menuLabels()).toEqual(['控制面总览', '成员', '空间', '权限说明', '数据权限策略', '访问授权', '插件权限', '市场审核', '已安装插件', '平台市场开放', '连接器插件', '数据插件', '数据源', '模型目录', '知识库', '记忆管理', 'Agent 审核', '评测与反馈', '产物中心', '审批与人工确认', '运行时与版本', '个人实例与名额', '租户设置']);
     unmount();
     const owner = renderWith(<ConsoleApp me={withRoles([], [{ id: SPACE, name: '心内科', roles: ['space_owner'] }]) as never} />);
-    expect(menuLabels()).toEqual(['我负责的空间', '访问授权', '权限说明', '已安装插件', '连接器插件', '空间数据插件', '模型目录', 'Agent 审核', '紧急访问']);
+    expect(menuLabels()).toEqual(['控制面总览', '我负责的空间', '权限说明', '数据权限策略', '访问授权', '插件权限', '空间数据插件', '已安装插件', '连接器插件', '模型目录', '知识库', '记忆管理', 'Agent 审核', '评测与反馈', '产物中心', '审批与人工确认', '紧急访问', '运行时与版本']);
     owner.unmount();
     renderWith(<ConsoleApp me={withRoles(['auditor'], []) as never} />);
-    expect(menuLabels()).toEqual(['权限说明', '审计', '紧急访问']);
+    expect(menuLabels()).toEqual(['控制面总览', '权限说明', '数据权限策略', '紧急访问', '审计']);
   });
 
   it('members without any management right see no console', () => {

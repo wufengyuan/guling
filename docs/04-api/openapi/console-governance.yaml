@@ -1,0 +1,365 @@
+openapi: 3.1.0
+info:
+  title: 古灵控制面治理总览接口（数据权限策略、插件权限、审批总览、运行时与版本）
+  version: 0.1.0
+  description: |
+    规格 056 包 A（原型期，REQ-CH-009）。管理控制台"古珀控制面"的治理总览：数据权限策略（只读）、插件权限矩阵（只读）、审批与人工确认总览
+    （只给元数据）、运行时与版本（能力与古灵下发给实例的配置摘要）。认证、错误结构与中文消息同 `internal.yaml`（HttpOnly Cookie
+    `guling_session`；错误统一为 `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **授权先于存在性判定**：每个操作先按调用者的角色判定，再查找对象。空间负责人传入不是自己负责的 `spaceId`（无论该空间是否存在）一律 403；
+    只有租户管理员才可能得到 404（他租户空间与不存在的空间同为 404）。
+
+    **只读**：全部操作不写审计、不产生事件、不改任何状态；写入一律经既有接口（空间禁用、收窄角色、空间配置、`PUT /api/admin/spaces/{id}/kernel`）。
+    **失败即拒绝**：任一来源读取出错整次请求 503 `governance-unavailable`，从不返回部分结果或以 0 代替；本部署未启用的服务（市场、数据插件）
+    在响应中以 `sources` 标为 `unavailable`，界面显示"未启用"，不显示为空列表。
+
+    **从不读取 `DSH_HOME`**：运行时摘要只由古灵自己的配置计算（`SessionConfig.profileFor`、空间配置、偏好文本、内核适配器登记的基础行），不读 DSH 写出的任何文件。
+
+    错误码：400 `invalid`；401 未登录；403 `forbidden`；404 `space-not-found`；503 `governance-unavailable`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: console-governance
+    description: 控制面治理总览（规格 056 包 A）
+paths:
+  /api/admin/access-policy:
+    get:
+      operationId: getAccessPolicy
+      x-req: [REQ-TEN-006, REQ-DP-002, REQ-CH-009]
+      x-authz: []
+      tags: [console-governance]
+      summary: 当前数据权限策略（用途 × 级别）与各空间的用途
+      description: |
+        租户管理员、审计员与空间负责人可读（其他人 403）。`purposes` 为平台当前登记的访问策略（core `ACCESS_POLICY`，按用途列出），
+        不含租户数据；`spaces` 为调用者可见空间的缺省用途与该用途的可见级别上限（租户管理员与审计员：本租户全部空间；空间负责人：只含其负责的空间）。
+        策略不可在此编辑（改动须安全审查）。
+      responses:
+        '200':
+          description: 策略
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccessPolicyView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/plugin-permissions:
+    get:
+      operationId: getPluginPermissions
+      x-req: [REQ-PLG-003, REQ-DP-003, REQ-DP-009, REQ-CH-009]
+      x-authz: []
+      tags: [console-governance]
+      summary: 一个空间的插件权限矩阵（市场插件、数据插件、连接器插件）
+      description: |
+        该空间负责人或本租户的租户管理员（先于查找判定；其他人 403）。行 = 覆盖该空间的市场安装（租户与空间范围，不含成员个人安装）、数据插件与连接器插件；
+        列 = 安装范围、状态、空间禁用、角色上限、本空间收窄、生效角色、已确认的工具（名称、级别、用途）。另给本空间的"本地工具"与"允许成员自装"开关。
+        数据插件的行以数据插件视图为准（同一安装不再作为市场行重复列出）。超过 500 行即 503 `governance-unavailable`（不截断）。
+      parameters:
+        - { name: spaceId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 矩阵
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PluginPermissions' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/approvals:
+    get:
+      operationId: listApprovalsOverview
+      x-req: [REQ-APR-001, REQ-CH-009]
+      x-authz: []
+      tags: [console-governance]
+      summary: 写回与提问待办的总览（只含元数据）
+      description: |
+        租户管理员看本租户全部空间，空间负责人只看其负责的空间（其他人 403；空间负责人带不是自己负责的 `spaceId` 即 403）。
+        只给类型、状态、空间、成员、创建 / 到期 / 决定时间与是否逾期；**从不返回标题、问题、候选答案与答复**。决定仍由待办所属成员在工作台完成。
+        `counts` 为调用者可见范围内按状态的完整计数（不受 `status` 筛选与条数上限影响）；`items` 为按创建时间倒序的最新至多 200 条，`truncated` 标明是否还有更早的。
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [pending, answered, approved, rejected, expired, cancelled] } }
+        - { name: spaceId, in: query, required: false, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 待办元数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalsOverview' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/runtime:
+    get:
+      operationId: getRuntimeOverview
+      x-req: [REQ-KER-006, REQ-KER-008, REQ-CH-009]
+      x-authz: []
+      tags: [console-governance]
+      summary: 可选内核版本、各版本能力与各空间当前版本
+      description: |
+        租户管理员与空间负责人（其他人 403；空间负责人只得到其负责空间的行）。`versions` 为本部署可选的内核版本与各自的 `KernelCapabilities`
+        （按能力名列出，来自内核适配器；界面按能力显示，不按版本号分支）；`spaces` 为每个空间当前的内核版本与运行中的个人实例数；
+        `instances` 为本租户按内核版本的实例数（共享与个人）。切换版本经既有 `PUT /api/admin/spaces/{spaceId}/kernel`（只限租户管理员）。
+      responses:
+        '200':
+          description: 运行时
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeOverview' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/kernel-profile:
+    get:
+      operationId: getSpaceKernelProfile
+      x-req: [REQ-KER-005, REQ-KER-010, REQ-CH-009]
+      x-authz: []
+      tags: [console-governance]
+      summary: 古灵为该空间生成的内核配置摘要（下发配置 / patch）
+      description: |
+        该空间负责人或本租户的租户管理员（先于查找判定；其他人 403；租户管理员对不存在的空间 404）。摘要由古灵自己的配置计算：内核版本、启用的能力名、
+        个人组合的基础行名称、覆盖本空间的已安装插件包名、模型名称与缺省模型、本地工具开关、AGENTS.md 各层（租户、空间）是否有内容及字数。
+        **不含**文本内容、凭据、网关地址与任何文件路径；从不读取 `DSH_HOME` 或 DSH 写出的文件。成员层（个人偏好）按成员各不相同，不在摘要中。
+      parameters:
+        - { name: spaceId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 配置摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KernelProfileSummary' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Level: { type: string, enum: [L0, L1, L2, L3] }
+    Purpose: { type: string, enum: [clinical, qc_audit, research] }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
+    RoleSet:
+      oneOf:
+        - { type: 'null' }
+        - { type: array, minItems: 0, maxItems: 16, items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }, description: 空数组表示拒绝全部角色 }
+    SourceState: { type: string, enum: [ok, unavailable], description: '`unavailable`：该服务未在本部署启用（界面显示"未启用"）' }
+    AccessPolicyView:
+      type: object
+      additionalProperties: false
+      required: [version, kernelMaxLevel, executorMaxLevel, l3FreeTextToEgressParent, purposes, spaces]
+      properties:
+        version: { type: integer, minimum: 1 }
+        kernelMaxLevel: { $ref: '#/components/schemas/Level' }
+        executorMaxLevel: { $ref: '#/components/schemas/Level' }
+        l3FreeTextToEgressParent: { type: boolean }
+        purposes:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [purpose, maxLevel, domainMaxLevel, write, handleArgs, breakGlass, reveal]
+            properties:
+              purpose: { $ref: '#/components/schemas/Purpose' }
+              maxLevel: { $ref: '#/components/schemas/Level' }
+              domainMaxLevel: { $ref: '#/components/schemas/Level' }
+              write: { type: string, enum: [needs_approval, deny] }
+              handleArgs: { type: string, enum: [allow, deny] }
+              breakGlass: { type: boolean }
+              reveal: { type: string, enum: [identifiers, none] }
+        spaces:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            additionalProperties: false
+            required: [spaceId, spaceName, status, defaultPurpose, maxLevel, breakGlassMaxMinutes, grantRequestsAllowed]
+            properties:
+              spaceId: { $ref: '#/components/schemas/Id' }
+              spaceName: { type: string }
+              status: { type: string, enum: [active, disabled] }
+              defaultPurpose: { $ref: '#/components/schemas/Purpose' }
+              maxLevel: { $ref: '#/components/schemas/Level' }
+              breakGlassMaxMinutes: { type: integer, minimum: 0 }
+              grantRequestsAllowed: { type: boolean }
+    PluginTool:
+      type: object
+      additionalProperties: false
+      required: [server, tool, level, purposes]
+      properties:
+        server: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
+        tool: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        level: { $ref: '#/components/schemas/Level' }
+        purposes: { type: array, maxItems: 3, items: { $ref: '#/components/schemas/Purpose' } }
+    PluginPermissionRow:
+      type: object
+      additionalProperties: false
+      required: [kind, id, name, title, version, scope, state, effective, disabled, disableId, ceilingRoles, roles, effectiveRoles, tools]
+      properties:
+        kind: { type: string, enum: [market, data, connector], description: 市场插件（DSH 格式）、数据插件、连接器插件 }
+        id: { $ref: '#/components/schemas/Id' }
+        name: { type: string, maxLength: 214, description: 根包名（市场、数据）或连接器名称 }
+        title: { type: [string, 'null'] }
+        version: { type: [string, 'null'] }
+        scope: { type: string, enum: [tenant, space] }
+        state: { type: string, maxLength: 32, description: 市场安装状态（active、withdrawn、revoked、blocked、not-opened、suspended）、数据插件沙箱状态或连接器状态 }
+        effective: { type: boolean, description: 该行在本空间是否生效（未被空间禁用、状态可用且生效角色不是空集） }
+        disabled: { type: boolean, description: 本空间按根包名禁用 }
+        disableId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        ceilingRoles: { $ref: '#/components/schemas/RoleSet' }
+        roles: { $ref: '#/components/schemas/RoleSet' }
+        effectiveRoles: { $ref: '#/components/schemas/RoleSet' }
+        tools: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/PluginTool' } }
+    PluginPermissions:
+      type: object
+      additionalProperties: false
+      required: [spaceId, spaceName, localTools, allowMemberPluginInstalls, sources, rows]
+      properties:
+        spaceId: { $ref: '#/components/schemas/Id' }
+        spaceName: { type: string }
+        localTools: { type: boolean, description: 本空间个人实例的本地命令与文件工具开关 }
+        allowMemberPluginInstalls: { type: boolean }
+        sources:
+          type: object
+          additionalProperties: false
+          required: [market, data, connector]
+          properties:
+            market: { $ref: '#/components/schemas/SourceState' }
+            data: { $ref: '#/components/schemas/SourceState' }
+            connector: { $ref: '#/components/schemas/SourceState' }
+        rows: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/PluginPermissionRow' } }
+    ApprovalMeta:
+      type: object
+      additionalProperties: false
+      required: [id, kind, status, spaceId, spaceName, member, createdAt, expiresAt, decidedAt, overdue]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [question, write] }
+        status: { type: string, enum: [pending, answered, approved, rejected, expired, cancelled] }
+        spaceId: { $ref: '#/components/schemas/Id' }
+        spaceName: { type: string }
+        member:
+          type: object
+          additionalProperties: false
+          required: [id, displayName]
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            displayName: { type: string }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        overdue: { type: boolean, description: 仍待处理且已过到期时间（等待超时清理） }
+    ApprovalsOverview:
+      type: object
+      additionalProperties: false
+      required: [counts, overdue, items, truncated]
+      properties:
+        counts:
+          type: object
+          additionalProperties: false
+          required: [pending, answered, approved, rejected, expired, cancelled]
+          properties:
+            pending: { type: integer, minimum: 0 }
+            answered: { type: integer, minimum: 0 }
+            approved: { type: integer, minimum: 0 }
+            rejected: { type: integer, minimum: 0 }
+            expired: { type: integer, minimum: 0 }
+            cancelled: { type: integer, minimum: 0 }
+        overdue: { type: integer, minimum: 0 }
+        items: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ApprovalMeta' } }
+        truncated: { type: boolean }
+    Capability:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        name: { type: string, maxLength: 64, description: '`KernelCapabilities` 的能力名' }
+        value: { type: [boolean, string, integer, 'null'], description: 能力值（布尔、枚举或字节数；未声明为 null） }
+    RuntimeOverview:
+      type: object
+      additionalProperties: false
+      required: [production, versions, spaces, instances]
+      properties:
+        production: { type: string }
+        versions:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [version, production, capabilities]
+            properties:
+              version: { type: string }
+              production: { type: boolean }
+              capabilities: { type: array, maxItems: 64, items: { $ref: '#/components/schemas/Capability' } }
+        spaces:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            additionalProperties: false
+            required: [spaceId, spaceName, status, kernelVersion, pinned, personalInstances]
+            properties:
+              spaceId: { $ref: '#/components/schemas/Id' }
+              spaceName: { type: string }
+              status: { type: string, enum: [active, disabled] }
+              kernelVersion: { type: string }
+              pinned: { type: boolean, description: 空间固定了版本（否则随生产版本） }
+              personalInstances: { type: integer, minimum: 0, description: 该空间启动中或就绪的个人与创作实例数 }
+        instances:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [kernelVersion, shared, personal]
+            properties:
+              kernelVersion: { type: string }
+              shared: { type: integer, minimum: 0 }
+              personal: { type: integer, minimum: 0 }
+    KernelProfileSummary:
+      type: object
+      additionalProperties: false
+      required: [spaceId, spaceName, kernelVersion, capabilities, baseRows, plugins, models, defaultModel, localTools, instructions]
+      properties:
+        spaceId: { $ref: '#/components/schemas/Id' }
+        spaceName: { type: string }
+        kernelVersion: { type: string }
+        capabilities: { type: array, maxItems: 64, items: { type: string, maxLength: 64 }, description: 值为 true 或非 none 的能力名 }
+        baseRows: { type: [array, 'null'], maxItems: 256, items: { type: string, maxLength: 128 }, description: 个人组合的基础行名称；该版本没有个人组合时为 null }
+        plugins: { type: array, maxItems: 500, items: { type: string, maxLength: 214 }, description: 覆盖本空间、未被禁用的已安装插件根包名 }
+        models: { type: array, maxItems: 256, items: { type: string, maxLength: 128 } }
+        defaultModel: { type: string }
+        localTools: { type: boolean }
+        instructions:
+          type: array
+          maxItems: 4
+          items:
+            type: object
+            additionalProperties: false
+            required: [layer, present, chars]
+            properties:
+              layer: { type: string, enum: [tenant, space] }
+              present: { type: boolean }
+              chars: { type: integer, minimum: 0 }

@@ -23,6 +23,12 @@ import { InstallsPage } from './installs/InstallsPage.tsx';
 import { PlatformOpenings } from './market/PlatformOpenings.tsx';
 import { ReviewPage } from './market/ReviewPage.tsx';
 import { ReviewQueue } from './market/ReviewQueue.tsx';
+import { OverviewPage } from './OverviewPage.tsx';
+import { ApprovalsPage } from './governance/ApprovalsPage.tsx';
+import { UnderConstruction } from './governance/common.tsx';
+import { DataPolicyPage } from './governance/DataPolicyPage.tsx';
+import { PluginPermissionsPage } from './governance/PluginPermissionsPage.tsx';
+import { RuntimePage } from './governance/RuntimePage.tsx';
 import { PackageDecisionsPage } from './platform/PackageDecisionsPage.tsx';
 import { AllowlistPage, DataRunnersPage, FallbackReviews, RevocationRequestsPage, TenantsPage } from './platform/pages.tsx';
 import { consoleHash, parseConsoleHash, type ConsolePage, type ConsoleRoute } from './route.ts';
@@ -57,39 +63,60 @@ export default function ConsoleApp({ me }: { me: Me }) {
   const mine = (myReviews.data ?? []).filter((v) => v.reviewerId === me.member.id && v.state === 'pending-review').length;
   const awaiting = (decisions.data ?? []).filter((d) => d.status === 'awaiting-confirmation').length;
 
+  const managed = access.tenantAdmin || owner;
+  // Spec 056: one console, the menu grouped by the control plane's modules (display only — the server decides every request).
   const groups: Group[] = [
+    { key: 'g-overview', label: '总览', children: managed || access.auditor ? [{ key: 'overview' as const, label: '控制面总览' }] : [] },
     {
-      key: 'g-members', label: '成员与权限', children: [
+      key: 'g-members', label: '组织 · 空间 · 成员', children: [
         // Spec 048: the tenant governance pages follow the tenant admin ROLE (a platform role never implies it).
         ...(access.tenantAdmin ? [{ key: 'members' as const, label: '成员' }] : []),
-        ...(access.tenantAdmin || owner ? [{ key: 'spaces' as const, label: access.tenantAdmin ? '空间' : '我负责的空间' }] : []),
-        ...(access.tenantAdmin || owner ? [{ key: 'grants' as const, label: '访问授权' }] : []),
-        ...(access.tenantAdmin || owner || access.auditor || access.platform ? [{ key: 'permissions' as const, label: '权限说明' }] : []),
+        ...(managed ? [{ key: 'spaces' as const, label: access.tenantAdmin ? '空间' : '我负责的空间' }] : []),
+        ...(managed || access.auditor || access.platform ? [{ key: 'permissions' as const, label: '权限说明' }] : []),
       ],
     },
     {
-      key: 'g-plugins', label: '插件', children: [
-        ...(access.tenantAdmin ? [{ key: 'market-review' as const, label: count(mine, '市场审核', 'menu-count-review') }] : []),
-        ...(access.tenantAdmin || owner ? [{ key: 'installs' as const, label: '已安装插件' }] : []),
-        ...(access.tenantAdmin ? [{ key: 'platform-openings' as const, label: '平台市场开放' }] : []),
-        ...(access.tenantAdmin || owner ? [{ key: 'plugins' as const, label: '连接器插件' }] : []),
-      ],
-    },
-    {
-      key: 'g-data', label: '数据', children: [
-        ...(access.tenantAdmin ? [{ key: 'data-plugins' as const, label: '数据插件' }, { key: 'data-sources' as const, label: '数据源' }] : []),
+      key: 'g-access', label: '数据与插件权限', children: [
+        ...(managed || access.auditor ? [{ key: 'data-policy' as const, label: '数据权限策略' }] : []),
+        ...(managed ? [{ key: 'grants' as const, label: '访问授权' }] : []),
+        ...(managed ? [{ key: 'plugin-permissions' as const, label: '插件权限' }] : []),
         ...(owner ? [{ key: 'space-data-plugins' as const, label: '空间数据插件' }] : []),
       ],
     },
-    { key: 'g-instances', label: '实例', children: access.tenantAdmin ? [{ key: 'instances' as const, label: '个人实例与名额' }] : [] },
+    {
+      key: 'g-plugins', label: '插件 · 连接器注册', children: [
+        ...(access.tenantAdmin ? [{ key: 'market-review' as const, label: count(mine, '市场审核', 'menu-count-review') }] : []),
+        ...(managed ? [{ key: 'installs' as const, label: '已安装插件' }] : []),
+        ...(access.tenantAdmin ? [{ key: 'platform-openings' as const, label: '平台市场开放' }] : []),
+        ...(managed ? [{ key: 'plugins' as const, label: '连接器插件' }] : []),
+        ...(access.tenantAdmin ? [{ key: 'data-plugins' as const, label: '数据插件' }, { key: 'data-sources' as const, label: '数据源' }] : []),
+      ],
+    },
+    { key: 'g-models', label: '模型', children: managed ? [{ key: 'models' as const, label: '模型目录' }] : [] },
+    {
+      // Spec 056 packages B / C: replaced at integration.
+      key: 'g-knowledge', label: '知识与记忆', children: managed ? [{ key: 'knowledge' as const, label: '知识库' }, { key: 'memory' as const, label: '记忆管理' }] : [],
+    },
+    {
+      key: 'g-quality', label: 'Agent 与质量', children: [
+        // Spec 036: review and retire agents (presets).
+        ...(managed ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
+        // Spec 056 package D: replaced at integration.
+        ...(managed ? [{ key: 'evaluation' as const, label: '评测与反馈' }, { key: 'artifacts' as const, label: '产物中心' }] : []),
+      ],
+    },
+    {
+      key: 'g-runtime', label: '审批与运行', children: [
+        ...(managed ? [{ key: 'approvals' as const, label: '审批与人工确认' }] : []),
+        ...(reviewer || owner ? [{ key: 'break-glass' as const, label: count(overdue, '紧急访问', 'break-glass-menu-count') }] : []),
+        ...(managed ? [{ key: 'runtime' as const, label: '运行时与版本' }] : []),
+        ...(access.tenantAdmin ? [{ key: 'instances' as const, label: '个人实例与名额' }] : []),
+      ],
+    },
     {
       key: 'g-other', label: '其他', children: [
-        ...(access.tenantAdmin || owner ? [{ key: 'models' as const, label: '模型目录' }] : []),
-        // Spec 036: review and retire agents (presets).
-        ...(access.tenantAdmin || owner ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
         ...(access.tenantAdmin ? [{ key: 'tenant' as const, label: '租户设置' }] : []),
         ...(access.auditReader ? [{ key: 'audit' as const, label: '审计' }] : []),
-        ...(reviewer || owner ? [{ key: 'break-glass' as const, label: count(overdue, '紧急访问', 'break-glass-menu-count') }] : []),
       ],
     },
     {
@@ -122,6 +149,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
 
   if (groups.length === 0) return <Empty description="您没有管理权限" />;
   // Spec 048: a member with only the platform role (no tenant role, no owned space) lands on 平台 › 租户.
+  // Spec 056: tenant admins, space owners and auditors land on 控制面总览.
   const first = access.platform && !access.tenantAdmin && !owner && !access.auditor ? 'tenants' : groups[0]!.children[0]!.key;
   const current: ConsoleRoute = route.kind === 'default' ? { kind: 'page', page: first } : route;
   const permitted =
@@ -141,6 +169,15 @@ export default function ConsoleApp({ me }: { me: Me }) {
     const p = current.page;
     content = (
       <>
+        {p === 'overview' ? <OverviewPage access={access} allowed={allowed} onOpen={go} /> : null}
+        {p === 'data-policy' ? <DataPolicyPage showGrants={managed} /> : null}
+        {p === 'plugin-permissions' ? <PluginPermissionsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'approvals' ? <ApprovalsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} canSeeBreakGlass={reviewer || owner} canReviewBreakGlass={reviewer} /> : null}
+        {p === 'runtime' ? <RuntimePage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'knowledge' ? <UnderConstruction title="知识库" /> : null}
+        {p === 'memory' ? <UnderConstruction title="记忆管理" /> : null}
+        {p === 'evaluation' ? <UnderConstruction title="评测与反馈" /> : null}
+        {p === 'artifacts' ? <UnderConstruction title="产物中心" /> : null}
         {p === 'members' ? <MembersPage selfId={me.member.id} /> : null}
         {p === 'spaces' ? <SpacesPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'grants' ? <GrantsPage /> : null}

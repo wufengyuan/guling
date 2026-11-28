@@ -80,6 +80,8 @@ export interface ServerDeps {
   modelProviders?: import('@guling/core').ModelProviderService;
   /** Spec 055: 设置 › 内置插件 / Agent 预设. */
   agentSettings?: import('@guling/core').AgentSettingsService;
+  /** Spec 056 package A: the console's governance overview (absent → every governance route answers 503). */
+  governance?: import('@guling/core').ConsoleGovernanceService;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

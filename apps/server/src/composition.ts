@@ -98,7 +98,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins, InstallsAdmin, refPackage } from '@guling/core';
+  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService } from '@guling/core';
 import { CheckpointKeyring, mintModelTokenV3, mintModelTokenV4, type Sm2PublicKey, serviceTokenSignerFromPem, servicePublicPem, type ServiceTokenSigner, sealPackage, suiteFromEnv, verifiersFor, type CryptoSuite, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -151,6 +151,7 @@ import {
   PgRevocationRepository,
   PgInstallRepository,
   PgAdminInstallsRepository,
+  PgApprovalOverviewStore,
   PgRowDisableRepository,
   PgMarketAdmission,
   PgSessionDataMounts,
@@ -1522,6 +1523,36 @@ export function composeServices(
     modelChanged: async (tenantId, name) => executors?.modelChanged(tenantId, name).catch((error: unknown) => log({ level: 'alert', event: 'executor.route-change-failed', tenantId, error: String(error) })),
     spaceRouteChanged: async (tenantId, spaceId) => executors?.spaceRouteChanged(tenantId, spaceId).catch((error: unknown) => log({ level: 'alert', event: 'executor.route-change-failed', tenantId, error: String(error) })),
   });
+  const installsAdmin = new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx });
+  // Spec 056 package A: the console's governance overview — read-only compositions of the services above; the profile
+  // summary comes from Guling's own configuration (profileFor, space config, instruction texts, the adapter's base rows),
+  // never from DSH_HOME.
+  const governance = new ConsoleGovernanceService({
+    spaces: async (tenantId) => (await tenancy.spacesOf(tenantId)).map((x) => ({ id: x.id, name: x.name, status: x.status, ...(x.kernelVersion === undefined ? {} : { kernelVersion: x.kernelVersion }) })),
+    spaceConfig: async (tenantId, spaceId) => (await spaceConfigs.read(tenantId, spaceId))?.raw,
+    approvals: new PgApprovalOverviewStore(db),
+    kernels: () => ({ production: kernels.productionVersion(), versions: kernels.versions() }),
+    capabilities: (version) => kernels.resolve(version)?.adapter.capabilities,
+    instances: async (tenantId) => [
+      ...(await pool.list(tenantId)).filter((i) => i.instanceClass !== 'personal' && i.instanceClass !== 'authoring').map((i) => ({ kernelVersion: i.kernelVersion, status: i.status, personal: false, spaceId: null })),
+      ...(personalStore === undefined ? [] : (await personalStore.list(tenantId)).map((i) => ({ kernelVersion: i.kernelVersion, status: i.status, personal: true, spaceId: i.spaceId }))),
+    ],
+    profile: async (tenantId, spaceId) => {
+      const prof = await profileFor(tenantId, spaceId);
+      return { models: prof.modelGateway.models.map((m) => m.id), defaultModel: prof.modelGateway.defaultModel };
+    },
+    instruction: (tenantId, scope, scopeId) => instructionStore.get(tenantId, scope, scopeId),
+    baseRows: async (tenantId, spaceId) => {
+      const space = (await tenancy.spacesOf(tenantId)).find((x) => x.id === spaceId);
+      const adapter = kernels.resolve(space?.kernelVersion ?? kernels.productionVersion(), 'personal')?.adapter;
+      if (space === undefined || adapter?.profilePreparation === undefined || !adapter.capabilities.personalComposition) return undefined;
+      const policy = compositionPolicyFor(adapter.capabilities, await localToolsFor(tenantId, spaceId));
+      return adapter.profilePreparation.baseRows(policy).map((r) => r.id);
+    },
+    installs: (p, f) => installsAdmin.list(p, f),
+    dataPlugins: async (p, spaceId) => (await dataPluginService.forSpace(p, spaceId)) as never,
+    connectors: (p, spaceId) => plugins.listPlugins(p, spaceId),
+  });
   return {
     db,
     credentials,
@@ -1551,7 +1582,8 @@ export function composeServices(
       authoring: { service: authoring, market, ...(pluginFork === undefined ? {} : { fork: pluginFork }) },
       approvals,
       dataPlugins: dataPluginService,
-      installsAdmin: new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx }),
+      installsAdmin,
+      governance,
       ...(pluginApps === undefined ? {} : { pluginApps }),
       kernelPermissions,
       credentials,

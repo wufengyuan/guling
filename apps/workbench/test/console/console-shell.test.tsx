@@ -28,19 +28,22 @@ describe('AC1 控制台外壳', () => {
     });
     // Tenant admin: groups without the platform area.
     const ta = renderWith(<ConsoleApp me={withRoles(['tenant_admin']) as never} />);
-    expect(groups()).toEqual(['成员与权限', '插件', '数据', '实例', '其他']);
+    // Spec 056: the menu grouped by the control plane's modules; the overview is the default landing page.
+    expect(groups()).toEqual(['总览', '组织 · 空间 · 成员', '数据与插件权限', '插件 · 连接器注册', '模型', '知识与记忆', 'Agent 与质量', '审批与运行', '其他']);
+    expect(labels()).toEqual(expect.arrayContaining(['控制面总览', '数据权限策略', '插件权限', '知识库', '记忆管理', '评测与反馈', '产物中心', '审批与人工确认', '运行时与版本']));
     await waitFor(() => expect(screen.getByTestId('menu-count-review').textContent).toBe('市场审核1'));
     expect(labels()).not.toContain('兜底审核');
     ta.unmount();
     // Space owner: no review queue, no platform area.
     const owner = renderWith(<ConsoleApp me={withRoles([], [{ ...me.spaces[0]!, id: SPACE, roles: ['space_owner'] }]) as never} />);
     expect(labels().some((l) => l?.startsWith('市场审核'))).toBe(false);
-    expect(labels()).toEqual(expect.arrayContaining(['已安装插件', '空间数据插件']));
+    expect(labels()).toEqual(expect.arrayContaining(['已安装插件', '空间数据插件', '控制面总览', '插件权限', '审批与人工确认', '运行时与版本']));
+    expect(labels()).not.toContain('个人实例与名额');
     expect(groups()).not.toContain('平台');
     owner.unmount();
     // Auditor.
     const aud = renderWith(<ConsoleApp me={withRoles(['auditor'], []) as never} />);
-    expect(labels()).toEqual(['权限说明', '审计', '紧急访问']);
+    expect(labels()).toEqual(['控制面总览', '权限说明', '数据权限策略', '紧急访问', '审计']);
     aud.unmount();
     // Platform admin without tenant roles: the platform area with badges, no tenant review queue; fallback review only there.
     renderWith(<ConsoleApp me={withRoles([], [], true) as never} />);

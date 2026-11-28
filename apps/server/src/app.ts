@@ -21,6 +21,7 @@ import { PLUGIN_APP_FETCH_BODY_LIMIT, pluginAppHandlers } from './handlers/plugi
 import { sessionHandlers } from './handlers/sessions.ts';
 import { modelProviderHandlers } from './handlers/model-providers.ts';
 import { agentSettingsHandlers } from './handlers/agent-settings.ts';
+import { consoleGovernanceHandlers } from './handlers/console-governance.ts';
 import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -154,6 +155,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(app, loadOpenApi('model-providers'), modelProviderHandlers(deps), authenticate);
   // Spec 055: 设置 › 内置插件 / Agent 预设 (their own document, same authentication and error conventions).
   registerOpenApi(app, loadOpenApi('agent-settings'), agentSettingsHandlers(deps), authenticate);
+  // Spec 056 package A: the console's governance overview (their own document, same authentication and error conventions).
+  registerOpenApi(app, loadOpenApi('console-governance'), consoleGovernanceHandlers(deps), authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

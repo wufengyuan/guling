@@ -130,6 +130,27 @@ export const PERMISSION_MATRIX: readonly PermissionRow[] = [
     cells: { ...only('auditor'), platform_admin: ok200 },
     platformAdminHomeTenantOnly: true,
   },
+  // Spec 056 package A: the governance overview (read-only).
+  {
+    id: 'access-policy', capability: '查看数据权限策略（用途 × 级别）', area: '成员与权限',
+    operation: { method: 'GET', path: '/api/admin/access-policy', operationId: 'getAccessPolicy' },
+    cells: { ...only('tenant_admin'), space_owner: ok200, auditor: ok200 },
+  },
+  {
+    id: 'plugin-permissions', capability: '查看空间的插件权限矩阵', area: '插件',
+    operation: { method: 'GET', path: '/api/admin/plugin-permissions?spaceId={spaceId}', operationId: 'getPluginPermissions' },
+    cells: { ...only('tenant_admin'), space_owner: { own: { allow: 200, deny: 403 } } },
+  },
+  {
+    id: 'approvals-overview', capability: '审批与人工确认总览（只含元数据）', area: '其他',
+    operation: { method: 'GET', path: '/api/admin/approvals', operationId: 'listApprovalsOverview' },
+    cells: { ...only('tenant_admin'), space_owner: ok200 },
+  },
+  {
+    id: 'runtime', capability: '运行时与内核版本（能力、各空间版本）', area: '实例',
+    operation: { method: 'GET', path: '/api/admin/runtime', operationId: 'getRuntimeOverview' },
+    cells: { ...only('tenant_admin'), space_owner: ok200 },
+  },
   {
     id: 'models', capability: '模型目录与出域开关', area: '其他',
     operation: { method: 'GET', path: '/api/admin/models', operationId: 'listModels' },
