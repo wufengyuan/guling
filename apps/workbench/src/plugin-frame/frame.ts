@@ -428,9 +428,13 @@ function translate(ns: string | undefined, key: string, vars?: Record<string, un
   const raw = d?.zh?.[key] ?? d?.en?.[key] ?? key;
   return vars === undefined ? raw : raw.replace(/\{(\w+)\}/g, (m, k: string) => (vars[k] === undefined ? m : String(vars[k])));
 }
+// DSH LocaleRuntime.getLocale() snapshot: plugins pick their dictionary by `getLocale().active` (dsh-medical-anonymizer
+// does), so without it they fall back to English. The workbench is Chinese-only and never switches locale.
+const LOCALE_SNAPSHOT = Object.freeze({ active: 'zh', locales: Object.freeze([Object.freeze({ id: 'zh', label: '简体中文', fallback: 'en' }), Object.freeze({ id: 'en', label: 'English' })]), revision: 1 });
 const locale = {
   current: 'zh',
   locale: 'zh',
+  getLocale: () => LOCALE_SNAPSHOT,
   register(ns: string, a: unknown, b?: unknown): Disposer {
     // register(ns, { zh, en, … }) or register(ns, 'zh', dict)
     const prev = dictionaries.get(ns) ?? {};

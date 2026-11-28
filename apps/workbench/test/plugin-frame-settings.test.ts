@@ -44,6 +44,13 @@ describe('REQ-PLG-001 插件框架：DSH 设置页槽位 settings.section（规�
     expect(parseFrameMessage({ t: 'registered', guide: [], panels: [], settings: [{ id: 's', label: 'A' }, { id: 's', label: 'B' }] })).toMatchObject({ settings: [{ id: 's', label: 'A' }] });
   });
 
+  it('locale.getLocale() 报告当前语言为中文（插件按 getLocale().active 选词典，缺了就显示英文）', async () => {
+    const source = MODULE.replace("label: () => '演示' }", "label: () => (ctx.locale.getLocale?.().active === 'zh' ? '医疗数据匿名化' : 'Medical Anonymization') }");
+    window.dispatchEvent(new MessageEvent('message', { data: { t: 'init', appId: 'demo-settings', source, view: null }, source: window }));
+    await settle();
+    expect(posted.find((m) => (m as { t: string }).t === 'registered')).toMatchObject({ panels: [{ id: 'demo-panel', label: '医疗数据匿名化' }] });
+  });
+
   it('打开设置视图即渲染该设置页组件，并带上 close', async () => {
     init({ slot: 'settings', id: 'demo-settings' });
     await settle();
