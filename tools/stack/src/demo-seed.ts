@@ -5,6 +5,7 @@
 // Synthetic data only; no secret is ever printed. `pnpm stack:demo` re-runs the seed on a running stack.
 import { Bao, ensureTenantKeys, rootToken, type Paths, type Runner } from './openbao.ts';
 import { DATA_ALLOWLIST_SEED_D2 } from './data-stack.ts';
+import { seedKnowledgeDemo } from './demo-seed-knowledge.ts';
 
 /** The second demo tenant (idempotent): the migrate image's bootstrap, a pure tenant administrator, then its KEKs. */
 export function bootstrapDemo2(r: Runner, p: Paths, env: Record<string, string>, compose: (args: string[]) => number): void {
@@ -33,7 +34,7 @@ async function session(base: string, tenantCode: string, login: string, password
   };
 }
 
-export async function seedDemo(env: Record<string, string>, log: (s: string) => void = console.log): Promise<void> {
+async function seedAllowlist(env: Record<string, string>, log: (s: string) => void): Promise<void> {
   const base = `http://127.0.0.1:${env.EDGE_PORT ?? '18080'}`;
   const code2 = env.DEMO2_TENANT_CODE ?? 'demo-clinic';
   // The first demo tenant's administrator is the platform administrator of the development stack.
@@ -48,4 +49,10 @@ export async function seedDemo(env: Record<string, string>, log: (s: string) => 
     if (r.status !== 201) throw new Error(`允许清单：${r.status} ${r.text.slice(0, 160)}`);
   }
   log(`演示数据：${code2} 的合成数据源已在允许清单中`);
+}
+
+export async function seedDemo(env: Record<string, string>, log: (s: string) => void = console.log): Promise<void> {
+  await seedAllowlist(env, log);
+  // Spec 056 package B: the demo knowledge base (never fatal).
+  await seedKnowledgeDemo(env, log).catch((error: unknown) => log(`演示知识库：跳过（${String(error).slice(0, 160)}）`));
 }

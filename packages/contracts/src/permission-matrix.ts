@@ -151,6 +151,12 @@ export const PERMISSION_MATRIX: readonly PermissionRow[] = [
     operation: { method: 'GET', path: '/api/admin/runtime', operationId: 'getRuntimeOverview' },
     cells: { ...only('tenant_admin'), space_owner: ok200 },
   },
+  // Spec 056 package B: the knowledge base.
+  {
+    id: 'knowledge', capability: '管理空间知识库（入库、版本、检索试用）', area: '其他',
+    operation: { method: 'GET', path: '/api/admin/spaces/{spaceId}/kb/documents', operationId: 'listKbDocuments' },
+    cells: { ...only('tenant_admin'), space_owner: { own: { allow: 200, deny: 404 } } },
+  },
   {
     id: 'models', capability: '模型目录与出域开关', area: '其他',
     operation: { method: 'GET', path: '/api/admin/models', operationId: 'listModels' },

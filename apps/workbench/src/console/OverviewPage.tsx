@@ -9,6 +9,8 @@ import { consoleApi } from '../api/admin-console.ts';
 import { api } from '../api/client.ts';
 import { dataGateway } from '../api/data-gateway.ts';
 import { governanceApi } from '../api/governance.ts';
+import { kbApi } from '../api/knowledge.ts';
+import { useManagedSpaces } from './governance/common.tsx';
 import { consoleHash, type ConsolePage } from './route.ts';
 
 /** One live count (`enabled` false shows "—" and makes no request), or a value known without a request. */
@@ -47,7 +49,9 @@ const count = <T,>(label: string, enabled: boolean, queryKey: readonly unknown[]
  * The twelve cards. Modules 6, 8, 9 and 10 are delivered by other work packages of spec 056; their counts are added at
  * integration (this list is the single place to add them).
  */
-export function overviewCards(a: OverviewAccess): OverviewCard[] {
+export function overviewCards(a: OverviewAccess, spaces: readonly { id: string; name: string }[] = a.ownedSpaces): OverviewCard[] {
+  // Per-space counts use the first space the caller manages (tenant admins: the first active space).
+  const first = spaces.slice(0, 1);
   const isAdmin = a.tenantAdmin;
   const owner = a.ownedSpaces.length > 0;
   const managed = isAdmin || owner;
@@ -78,10 +82,14 @@ export function overviewCards(a: OverviewAccess): OverviewCard[] {
       n: 5, title: '模型注册与路由', items: '本地 / 云端 · 密钥', status: 'done', page: 'models',
       counts: [count('模型', managed, ['admin', 'models'], admin.models, (d) => d.length)],
     },
-    { n: 6, title: '知识库管理', items: '入库 · 版本 · 出处', status: 'building', page: 'knowledge', counts: [] },
+    {
+      n: 6, title: '知识库管理', items: '入库 · 版本 · 出处', status: 'done', page: 'knowledge',
+      // Spec 056 package B: active documents of the first managed space.
+      counts: first.map((s) => count(`文档（${s.name}）`, true, ['kb', 'documents', s.id], () => kbApi.documents(s.id), (d) => d.filter((x) => x.status === 'active').length)),
+    },
     {
       n: 7, title: 'Agent 工厂', items: '自建 → 生成 preset', status: 'done', page: 'presets',
-      counts: a.ownedSpaces.slice(0, 1).map((s) => count(`待审核 agent（${s.name}）`, true, ['preset-reviews', s.id], () => api.presetReviews(s.id), (d) => d.length)),
+      counts: first.map((s) => count(`待审核 agent（${s.name}）`, true, ['preset-reviews', s.id], () => api.presetReviews(s.id), (d) => d.length)),
     },
     { n: 8, title: '评测与反馈', items: '评测集 · 回归 · 点评', status: 'building', page: 'evaluation', counts: [] },
     { n: 9, title: '产物中心', items: '沉淀 · 审核 · 发布', status: 'building', page: 'artifacts', counts: [] },
@@ -104,7 +112,8 @@ export function overviewCards(a: OverviewAccess): OverviewCard[] {
 }
 
 export function OverviewPage({ access, allowed, onOpen }: { access: OverviewAccess; allowed: ReadonlySet<ConsolePage>; onOpen(page: ConsolePage): void }) {
-  const cards = overviewCards(access);
+  const { spaces } = useManagedSpaces(access.tenantAdmin, access.ownedSpaces);
+  const cards = overviewCards(access, spaces);
   // One query per distinct key (two counts of a card often come from the same list call).
   const unique = new Map<string, OverviewCount & { query: UseQueryOptions<unknown, Error, unknown, readonly unknown[]> }>();
   for (const c of cards.flatMap((x) => x.counts)) if (!('value' in c) && c.enabled) unique.set(JSON.stringify(c.query.queryKey), c);

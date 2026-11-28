@@ -82,6 +82,8 @@ export interface ServerDeps {
   agentSettings?: import('@guling/core').AgentSettingsService;
   /** Spec 056 package A: the console's governance overview (absent → every governance route answers 503). */
   governance?: import('@guling/core').ConsoleGovernanceService;
+  /** Spec 056 package B: the knowledge base (absent → every knowledge route answers 503 `knowledge-unavailable`). */
+  knowledge?: import('./handlers/knowledge.ts').KnowledgeApi;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

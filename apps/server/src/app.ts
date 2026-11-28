@@ -22,6 +22,7 @@ import { sessionHandlers } from './handlers/sessions.ts';
 import { modelProviderHandlers } from './handlers/model-providers.ts';
 import { agentSettingsHandlers } from './handlers/agent-settings.ts';
 import { consoleGovernanceHandlers } from './handlers/console-governance.ts';
+import { KB_ROUTE_EXTRAS, knowledgeHandlers } from './handlers/knowledge.ts';
 import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -157,6 +158,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(app, loadOpenApi('agent-settings'), agentSettingsHandlers(deps), authenticate);
   // Spec 056 package A: the console's governance overview (their own document, same authentication and error conventions).
   registerOpenApi(app, loadOpenApi('console-governance'), consoleGovernanceHandlers(deps), authenticate);
+  // Spec 056 package B: the knowledge base (their own document; the upload routes take up to 3 MiB).
+  registerOpenApi(app, loadOpenApi('knowledge'), knowledgeHandlers(deps), authenticate, KB_ROUTE_EXTRAS);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

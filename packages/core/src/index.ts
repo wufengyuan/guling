@@ -283,3 +283,5 @@ export { EXECUTOR_DELIVERY, EXECUTOR_INSTRUCTIONS, EXECUTOR_RUN_LIMITS, executor
 export { clientPathOf, PLUGIN_APP_BODY_MAX, PluginAppService, type PluginApp, type PluginAppCatalogItem, type PluginAppDeps, type PluginAppHttpRequest, type PluginAppHttpResponse, type PluginAppSession } from './plugin-apps.ts';
 // Spec 056 package A: the console's governance overview (access policy, plugin matrix, approvals, runtime).
 export * from './console-governance.ts';
+// Spec 056 package B: the knowledge base.
+export * as knowledge from './knowledge/index.ts';

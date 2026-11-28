@@ -31,3 +31,4 @@ export { CHUNK_BYTES, PgDraftRepository, type DraftRow, type TrialRow } from './
 export { PgDataMountSource, PgSessionDataMounts, PgDataPluginRepository } from './data-plugins.ts';
 export { PgExecutorLedgerStore, PgExecutorSealStore, PgExecutorStore } from './executors.ts';
 export { PgApprovalOverviewStore } from './console-governance.ts';
+export { PgKnowledgeStore } from './knowledge.ts';

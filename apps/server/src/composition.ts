@@ -98,7 +98,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService } from '@guling/core';
+  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge } from '@guling/core';
 import { CheckpointKeyring, mintModelTokenV3, mintModelTokenV4, type Sm2PublicKey, serviceTokenSignerFromPem, servicePublicPem, type ServiceTokenSigner, sealPackage, suiteFromEnv, verifiersFor, type CryptoSuite, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -152,6 +152,7 @@ import {
   PgInstallRepository,
   PgAdminInstallsRepository,
   PgApprovalOverviewStore,
+  PgKnowledgeStore,
   PgRowDisableRepository,
   PgMarketAdmission,
   PgSessionDataMounts,
@@ -1584,6 +1585,8 @@ export function composeServices(
       dataPlugins: dataPluginService,
       installsAdmin,
       governance,
+      // Spec 056 package B: the knowledge base (tenant RLS; audit failure refuses the write).
+      knowledge: new knowledge.KnowledgeService({ store: new PgKnowledgeStore(db), audit, tx }),
       ...(pluginApps === undefined ? {} : { pluginApps }),
       kernelPermissions,
       credentials,

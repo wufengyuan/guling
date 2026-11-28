@@ -26,6 +26,8 @@ export const L2_PLAINTEXT: readonly string[] = [
   // Spec 023 (0038): the handle itself in the disclosure records and the reveal budget — an irreversible pseudonym like
   // entity_handles.handle, and the lookup key of both tables (encrypting it would need a keyed index); data plane only.
   'handle_disclosures.handle', 'handle_reveal_budget.handle',
+  // Spec 056 (prototype, synthetic data only; envelope encryption before going live): the knowledge base's text (0057).
+  'kb_versions.content', 'kb_chunks.text', 'kb_chunks.heading',
 ];
 
 /**
@@ -43,6 +45,8 @@ export const L3_ONE_WAY: readonly string[] = ['kernel_credentials.credential_has
 export const EXTERNAL_FREE_TEXT: readonly { column: string; detection?: string }[] = [
   { column: 'data_tools.observed' },
   { column: 'data_sources.disabled_reason' },
+  // Spec 056 package B: a member-written title, checked before writing.
+  { column: 'kb_documents.title', detection: 'sensitiveFindings（写入前，命中即拒绝）' },
 ];
 
 let db: ScratchDb;

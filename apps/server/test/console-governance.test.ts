@@ -3,7 +3,7 @@
 // document's schemas (keys outside them never leave). Authorisation itself is ConsoleGovernanceService's (core tests).
 import { describe, expect, it } from 'vitest';
 import { loadOpenApi } from '@guling/contracts/openapi';
-import { ConsoleGovernanceService, type GovernanceDeps, type Principal } from '@guling/core';
+import { ConsoleGovernanceService, type ApprovalMetaRow, type GovernanceDeps, type Principal } from '@guling/core';
 import { buildApp } from '../src/app.ts';
 import { operations } from '../src/openapi-routes.ts';
 import { stubDeps } from './stubs.ts';
@@ -19,7 +19,7 @@ function governance(): ConsoleGovernanceService {
     spaceConfig: async () => ({}),
     approvals: {
       overview: async (_t, f) => ({
-        rows: [{ id: '00000000-0000-4000-8000-0000000000a1', kind: 'write', status: 'pending', spaceId: SPACE, spaceName: '心内科（合成）', memberId: MEMBER, memberName: '医生（合成）', createdAt: new Date(), expiresAt: new Date(), decidedAt: null, overdue: false }].filter((r) => f.spaceIds === null || f.spaceIds.includes(r.spaceId)),
+        rows: ([{ id: '00000000-0000-4000-8000-0000000000a1', kind: 'write', status: 'pending', spaceId: SPACE, spaceName: '心内科（合成）', memberId: MEMBER, memberName: '医生（合成）', createdAt: new Date(), expiresAt: new Date(), decidedAt: null, overdue: false }] satisfies ApprovalMetaRow[]).filter((r) => f.spaceIds === null || f.spaceIds.includes(r.spaceId)),
         counts: { pending: 1, answered: 0, approved: 0, rejected: 0, expired: 0, cancelled: 0 },
         overdue: 0,
       }),
@@ -42,7 +42,7 @@ async function login(app: Awaited<ReturnType<typeof buildApp>>) {
 function withRoles(tenantRoles: string[], owns: string[] = []) {
   const base = stubDeps();
   const principal = async (): Promise<Principal> => ({ tenantId: TENANT, memberId: MEMBER, platformAdmin: false, tenantRoles, spaceRoles: new Map(owns.map((s) => [s, ['space_owner']])), memberships: new Set(owns) });
-  return { ...base, tenancy: { ...base.tenancy, principal } as typeof base.tenancy, governance: governance() };
+  return { ...base, tenancy: { ...base.tenancy, principal } as unknown as typeof base.tenancy, governance: governance() };
 }
 
 describe('规格 056 包 A 治理总览接口', () => {
