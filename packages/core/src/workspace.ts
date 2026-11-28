@@ -5,6 +5,7 @@ import { DomainError } from './errors.ts';
 import { cryptoUnavailable, startsWithReservedMacDomain, type TenantHmac } from './envelope/ports.ts';
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { PRESET_DIR_PATTERN, presetDirName, presetFileHash, renderPresetSessionFile } from './presets/render.ts';
+import { appendMemorySection, checkedMemorySection, type MemoryReader } from './memory/render.ts';
 
 export type InstructionScope = 'tenant' | 'space' | 'member';
 
@@ -138,9 +139,12 @@ export class WorkspaceService {
   private readonly log: (event: Record<string, unknown>) => void;
   /** Spec 053: a fixed platform text appended to the tenant-level AGENTS.md this service writes (personal instances). */
   private readonly platformNote: string;
+  /** Spec 056 C: confirmed memory items, appended to each level as "## 记忆" (absent: no memory section). */
+  private readonly memory: MemoryReader | undefined;
 
-  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void; suite?: CryptoSuite; platformNote?: string } = {}) {
+  constructor(root: string, fs: WorkspaceFs, store: InstructionStore, options: { presetBudgetMarginBytes?: number; log?: (event: Record<string, unknown>) => void; suite?: CryptoSuite; platformNote?: string; memory?: MemoryReader } = {}) {
     this.platformNote = options.platformNote?.trim() ?? '';
+    this.memory = options.memory;
     this.fileHash = (options.suite ?? INTL).hash;
     this.root = root.replace(/\/+$/, '');
     this.fs = fs;
@@ -160,19 +164,41 @@ export class WorkspaceService {
     for (const id of ids) if (!UUID.test(id)) throw new DomainError('invalid', '标识格式不正确');
   }
 
-  /** The three instruction texts, re-checked at render time (spec 003 AC5: refuse a level that now trips a rule). */
+  /**
+   * The three instruction texts, re-checked at render time (spec 003 AC5: refuse a level that now trips a rule), each
+   * followed by the scope's confirmed memory items (spec 056 C, "## 记忆"). The memory reaches the same possibly
+   * egressing context, so every item is checked again with the same rules; a hit, an over-long section or a failed read
+   * refuses the session (fail closed — nothing is dropped silently).
+   */
   private async texts(tenantId: string, spaceId: string, memberId: string): Promise<Record<InstructionScope, string>> {
     const out = {} as Record<InstructionScope, string>;
     for (const [scope, scopeId] of [['tenant', tenantId], ['space', spaceId], ['member', memberId]] as const) {
       const content = (await this.store.get(tenantId, scope, scopeId)) ?? '';
+      const who = scope === 'member' ? '请先修改' : `请联系${scope === 'tenant' ? '租户' : '空间'}管理员修改`;
       const findings = sensitiveFindings(content);
-      if (findings.length > 0) {
-        const who = scope === 'member' ? '请先修改' : `请联系${scope === 'tenant' ? '租户' : '空间'}管理员修改`;
-        throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的偏好与约定疑似包含敏感信息（${findings.join('、')}），${who}后再新建会话`);
-      }
-      out[scope] = content;
+      if (findings.length > 0) throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的偏好与约定疑似包含敏感信息（${findings.join('、')}），${who}后再新建会话`);
+      const text = appendMemorySection(content, await this.memorySection(tenantId, scope, scopeId, who));
+      // Security review M1: the level as written is checked once more as a whole (text and memory together).
+      const joined = sensitiveFindings(text);
+      if (joined.length > 0) throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的偏好与约定和记忆合起来疑似包含敏感信息（${joined.join('、')}），${who}后再新建会话`);
+      out[scope] = text;
     }
     return out;
+  }
+
+  /** Spec 056 C: the checked "## 记忆" section of a level ('' without a reader or items). */
+  private async memorySection(tenantId: string, scope: InstructionScope, scopeId: string, who: string): Promise<string> {
+    if (this.memory === undefined) return '';
+    let items: string[];
+    try {
+      items = await this.memory.confirmedContents(tenantId, scope, scopeId);
+    } catch (error) {
+      throw new DomainError('unavailable', '记忆暂不可用，请稍后再新建会话', { publicCode: 'memory-unavailable', cause: error });
+    }
+    const checked = checkedMemorySection(items, sensitiveFindings);
+    if ('section' in checked) return checked.section;
+    const why = checked.reason === 'sensitive' ? `疑似包含敏感信息（${checked.findings.join('、')}）` : `不符合要求（${checked.reason}）`;
+    throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的记忆${why}，${who}后再新建会话`);
   }
 
   /** Tenant and space levels of the chain (shared by member and preset sessions). */
@@ -324,17 +350,10 @@ export class WorkspaceService {
       ['space', spaceId, `${this.root}/${tenantId}/${spaceId}`],
       ['member', memberId, `${this.root}/${tenantId}/${spaceId}/${memberId}`],
     ];
-    const rendered: { dir: string; content: string }[] = [];
-    for (const [scope, scopeId, dir] of levels) {
-      const content = (await this.store.get(tenantId, scope, scopeId)) ?? '';
-      // Re-check at render time: rules may have tightened since the text was saved (spec 003 AC5: refuse).
-      const findings = sensitiveFindings(content);
-      if (findings.length > 0) {
-        const who = scope === 'member' ? '请先修改' : `请联系${scope === 'tenant' ? '租户' : '空间'}管理员修改`;
-        throw new DomainError('invalid', `${SCOPE_NAMES[scope]}的偏好与约定疑似包含敏感信息（${findings.join('、')}），${who}后再新建会话`);
-      }
-      rendered.push({ dir, content: scope === 'tenant' ? this.withNote(content) : content });
-    }
+    // Re-check at render time: rules may have tightened since the text was saved (spec 003 AC5: refuse). The texts carry
+    // each scope's memory section (spec 056 C).
+    const texts = await this.texts(tenantId, spaceId, memberId);
+    const rendered = levels.map(([scope, , dir]) => ({ dir, content: scope === 'tenant' ? this.withNote(texts[scope]) : texts[scope] }));
     await this.fs.ensureDir(levels[2]![2]);
     await this.fs.writeFile(`${levels[0]![2]}/${rootMarker}`, '');
     for (const { dir, content } of rendered) {

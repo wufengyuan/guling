@@ -1,0 +1,286 @@
+openapi: 3.1.0
+info:
+  title: 古灵记忆管理接口（控制台 › 知识与记忆 › 记忆管理）
+  version: 0.1.0
+  description: |
+    规格 056 包 C（原型期）。租户、空间、成员三个范围的记忆条目：成员提出候选，租户管理员（租户范围）或空间负责人 / 租户管理员
+    （空间范围）确认；提出人不能确认自己的候选；拒绝即删除；管理者直接添加的条目即为已确认。成员范围的条目只属于成员本人，
+    管理员只能看到每位成员的条目数（`/api/admin/memory/summary`），看不到内容。对象记忆（实体句柄 + 加密存储）未开放（P2）。
+    认证、错误结构与中文消息同 `internal.yaml`（HttpOnly Cookie `guling_session`；错误统一为 `Error`）。
+
+    **生效与安全**：已确认的条目在新建会话时追加到该范围 AGENTS.md 的"## 记忆"小节（逐条一行），会进入可能出域的模型上下文，
+    因此内容只允许 L1：写入时与渲染时都过与"偏好与约定"同一套敏感标识规则（证件号、手机号、病历号），命中即拒绝
+    （写入 400 `sensitive-content`；渲染时拒绝新建会话）。每条 ≤ 500 字、单行、不得含控制字符或不可见字符；每个范围最多 20 条
+    已确认、50 条待确认，渲染后的小节 ≤ 8 KB（超出 409 `memory-full`）。删除为硬删除，下一次新建会话即不再出现。
+
+    **审计**：`memory.created` / `memory.updated` / `memory.confirmed` / `memory.rejected` / `memory.deleted`，只记条目 id、范围、
+    空间、状态与内容的租户密钥 HMAC，从不记内容；审计写入失败即拒绝该次操作（503 `audit-unavailable`）。
+
+    错误码：400 `invalid`、`sensitive-content`；401 未登录；403 `forbidden`、`self-review`；404 `not-found`；409 `conflict`、
+    `memory-full`；503 `audit-unavailable`、`crypto-unavailable`、`memory-unavailable`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: memory
+    description: 记忆条目（规格 056 包 C）
+paths:
+  /api/memory:
+    get:
+      operationId: listMemory
+      x-req: [REQ-MEM-001, REQ-MEM-003]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 列出一个范围的记忆条目
+      description: |
+        `tenant`：本租户成员可读已确认条目与自己提出的候选，租户管理员可读全部。`space`（须给 `spaceId`）：该空间成员可读已确认
+        条目与自己的候选，空间负责人与租户管理员可读全部；非成员 403，他租户空间 404。`member`：只本人的条目（`spaceId` 忽略）。
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/MemoryScope' }
+        - name: spaceId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 条目（待确认在前）
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items: { $ref: '#/components/schemas/MemoryItem' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createMemory
+      x-req: [REQ-MEM-001, REQ-MEM-002]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 添加记忆或提出候选
+      description: |
+        范围的管理者（租户：租户管理员；空间：空间负责人或租户管理员；成员：本人）添加的条目即为已确认（来源 `manual`）；其他人
+        提出的是候选（来源 `suggested`，租户范围本租户成员可提，空间范围该空间成员可提）。内容过敏感标识检测，命中 400
+        `sensitive-content`。审计写入失败即拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, content]
+              properties:
+                scope: { $ref: '#/components/schemas/MemoryScope' }
+                spaceId: { type: string, format: uuid, description: 空间范围必填 }
+                content: { type: string, minLength: 1, maxLength: 2000, description: 规范化（去首尾空白、合并空格）后须为 1–500 字的一行 }
+      responses:
+        '201':
+          description: 已添加
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryItem' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/memory/{itemId}:
+    patch:
+      operationId: updateMemory
+      parameters:
+        - $ref: '#/components/parameters/ItemId'
+      x-req: [REQ-MEM-003]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 修改记忆内容
+      description: |
+        范围的管理者可改任何条目；提出人只能改自己尚未确认的候选。内容规则同添加。须带上调用者看到的 `revision`：条目已被修改或
+        状态已变（例如候选已被确认）时 409 `conflict`。看不到的条目 404。审计写入失败即拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content, revision]
+              properties:
+                content: { type: string, minLength: 1, maxLength: 2000 }
+                revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryItem' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteMemory
+      parameters:
+        - $ref: '#/components/parameters/ItemId'
+      x-req: [REQ-MEM-003]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 删除记忆（硬删除）
+      description: 范围的管理者可删任何条目；提出人可删自己尚未确认的候选；成员可删自己的个人条目。删除后下一次新建会话即不再出现。审计写入失败即拒绝。
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/memory/{itemId}/confirm:
+    post:
+      operationId: confirmMemory
+      parameters:
+        - $ref: '#/components/parameters/ItemId'
+      x-req: [REQ-MEM-002]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 确认候选
+      description: |
+        租户范围由租户管理员、空间范围由该空间负责人或租户管理员确认；提出人不能确认自己的候选（403 `self-review`）；已确认的
+        条目 409 `conflict`。须带上确认人看到的 `revision`：候选在此之后被提出人修改过则 409 `conflict`（确认的总是确认人看到的
+        文字）。确认前再次检测内容，并与该范围已确认的条目合起来检测。审计写入失败即拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 已确认
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryItem' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/memory/{itemId}/reject:
+    post:
+      operationId: rejectMemory
+      parameters:
+        - $ref: '#/components/parameters/ItemId'
+      x-req: [REQ-MEM-002]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 拒绝候选（即删除）
+      description: 确认人同上。审计写入失败即拒绝。
+      responses:
+        '204': { description: 已拒绝并删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/memory/summary:
+    get:
+      operationId: getMemorySummary
+      x-req: [REQ-MEM-001, REQ-MEM-002]
+      x-authz: [instructions.tenant.write, instructions.space.write]
+      tags: [memory]
+      summary: 记忆概况（待确认数与每位成员的条目数）
+      description: |
+        租户管理员：租户范围与全部空间的待确认数、每位成员的条目数（不含内容）。空间负责人：只含自己负责空间的待确认数，
+        不含租户与成员计数。其他人（包括只有平台角色的管理员）403。
+      responses:
+        '200':
+          description: 概况
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemorySummary' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    ItemId:
+      name: itemId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    MemoryScope: { type: string, enum: [tenant, space, member] }
+    MemoryItem:
+      type: object
+      additionalProperties: false
+      required: [id, scope, spaceId, status, source, content, proposedBy, proposedByName, confirmedBy, createdAt, confirmedAt, updatedAt, revision, mine, canConfirm, canEdit]
+      properties:
+        id: { type: string, format: uuid }
+        scope: { $ref: '#/components/schemas/MemoryScope' }
+        spaceId: { type: ['string', 'null'], format: uuid }
+        status: { type: string, enum: [candidate, confirmed] }
+        source: { type: string, enum: [manual, suggested] }
+        content: { type: string, maxLength: 500 }
+        proposedBy: { type: string, format: uuid }
+        proposedByName: { type: ['string', 'null'], maxLength: 200 }
+        confirmedBy: { type: ['string', 'null'], format: uuid }
+        createdAt: { type: string, format: date-time }
+        confirmedAt: { type: ['string', 'null'], format: date-time }
+        updatedAt: { type: string, format: date-time }
+        revision: { type: integer, minimum: 1, description: 修订号；修改与确认须带上 }
+        mine: { type: boolean, description: 调用者提出（或添加）的条目 }
+        canConfirm: { type: boolean, description: 调用者可确认或拒绝（候选、范围的管理者、不是提出人） }
+        canEdit: { type: boolean, description: 调用者可修改或删除 }
+    MemorySummary:
+      type: object
+      additionalProperties: false
+      required: [spaceCandidates, members]
+      properties:
+        tenantCandidates: { type: integer, minimum: 0, description: 只给租户管理员 }
+        spaceCandidates:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [spaceId, count]
+            properties:
+              spaceId: { type: string, format: uuid }
+              count: { type: integer, minimum: 0 }
+        members:
+          type: array
+          description: 只给租户管理员；每位成员的条目数，从不含内容
+          items:
+            type: object
+            additionalProperties: false
+            required: [memberId, count]
+            properties:
+              memberId: { type: string, format: uuid }
+              count: { type: integer, minimum: 0 }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
