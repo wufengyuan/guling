@@ -49,6 +49,11 @@ rm -f "/opt/guling/incoming/$SHA.tar.gz"
 export PATH=/opt/guling/bin:$PATH GULING_COMPOSE_OVERRIDES=docker-compose.remote.yml
 export DSH_VERSION=$(node -p "require('./packages/kernel-dsh/support-matrix.json').production")
 C="docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.remote.yml --env-file deploy/compose/.env"
+# The disk is shared with other teams (2026-11-27: a full disk broke audit writes): a full rebuild needs ~15 GB. Below that,
+# drop Guling's build cache first (Guling is the only Docker user on this host); still below, refuse to build.
+freegb() { df -BG --output=avail / | tail -1 | tr -dc 0-9; }
+if [ "$(freegb)" -lt 15 ]; then echo "REDEPLOY disk low ($(freegb) GB): clearing build cache"; docker buildx prune -af > /dev/null 2>&1; fi
+[ "$(freegb)" -lt 15 ] && fail "disk free $(freegb) GB < 15 GB"
 for s in $(echo "$SERVICES" | tr ',' ' '); do
   echo "REDEPLOY build $s"
   n=0
@@ -66,9 +71,10 @@ for ref in $(grep -oE '[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' deploy/
   if docker image inspect "$ref" > /dev/null 2>&1; then docker tag "$ref" "$tag"; fi
   docker image inspect "$tag" > /dev/null 2>&1 || { ok=0; echo "REDEPLOY warn: pinned image $tag not tagged; prune skipped"; }
 done
-if [ $ok = 1 ] && [ "$PRUNE" = 1 ]; then
+if [ $ok = 1 ] && { [ "$PRUNE" = 1 ] || [ "$(freegb)" -lt 40 ]; }; then
   docker image prune -f | tail -1
-  docker builder prune --keep-storage 15GB -f 2>/dev/null | tail -1 || docker builder prune --reserved-space 15GB -f | tail -1
+  # --keep-storage / --max-used-space reclaimed nothing here (containerd snapshotter); drop cache older than a day instead.
+  docker buildx prune -af --filter until=24h | tail -1
 fi
 echo "REDEPLOY health"
 docker ps -a --filter label=com.docker.compose.project=guling --format '{{.Names}} {{.Status}}' | grep -vE '\(healthy\)|^guling-migrate|Exited \(0\)' | sed 's/^/  not healthy: /'
