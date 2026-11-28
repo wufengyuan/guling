@@ -3,7 +3,7 @@
 // trial. Tenant administrators manage every space, space owners the spaces they own; everybody else is refused (a
 // space or document outside the caller's reach is "not found"). Writes are audited inside the same transaction and
 // refused when the audit cannot be written. Intake refuses text that matches the sensitive-identifier rules.
-import { createHash, randomUUID } from 'node:crypto';
+import { sha256Hex } from '../dsh-plugins/archive.ts';
 import { directTransactor, type AuditSink, type Transactor } from '../audit.ts';
 import { holdsTenantAdminRole, ownsSpace, type Principal } from '../authz.ts';
 import { DomainError } from '../errors.ts';
@@ -128,7 +128,7 @@ export interface KbVersionInput {
 
 const auditFailed = () => new DomainError('unavailable', '审计暂不可用，操作未生效', { publicCode: 'audit-unavailable' });
 const notFound = () => new DomainError('not-found', '知识库文档或空间不存在', { publicCode: 'not-found' });
-const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+const sha256 = (s: string) => sha256Hex(new TextEncoder().encode(s));
 
 /** Markdown when the text has a heading line, plain text otherwise (the console sends the format of an uploaded file). */
 export const inferFormat = (content: string): KbFormat => (/^#{1,6}[ \t]+\S/m.test(content) ? 'markdown' : 'text');
@@ -222,11 +222,11 @@ export class KnowledgeService {
     const title = checkTitle(input.title);
     const level = checkLevel(input.level);
     const c = prepareContent(input.content, input.format, title);
-    const id = randomUUID();
+    const id = crypto.randomUUID();
     await this.tx.inTenant(p.tenantId, async () => {
       await this.record(p, 'kb.document-created', id, { spaceId, titleSha256: sha256(title), level, version: 1, chunks: c.chunks.length, bytes: c.bytes });
       await this.d.store.insertDocument(p.tenantId, { id, spaceId, title, level, createdBy: p.memberId });
-      await this.d.store.insertVersion(p.tenantId, { id: randomUUID(), documentId: id, version: 1, format: c.format, content: c.content, contentSha256: c.sha, bytes: c.bytes, createdBy: p.memberId, chunks: c.chunks });
+      await this.d.store.insertVersion(p.tenantId, { id: crypto.randomUUID(), documentId: id, version: 1, format: c.format, content: c.content, contentSha256: c.sha, bytes: c.bytes, createdBy: p.memberId, chunks: c.chunks });
     });
     return this.get(p, id);
   }
@@ -243,7 +243,7 @@ export class KnowledgeService {
       if (current?.contentSha256 === c.sha) throw new DomainError('conflict', '内容与当前版本相同，未产生新版本', { publicCode: 'kb-unchanged' });
       const version = locked.currentVersion + 1;
       await this.record(p, 'kb.version-added', documentId, { spaceId: locked.spaceId, version, chunks: c.chunks.length, bytes: c.bytes });
-      await this.d.store.insertVersion(p.tenantId, { id: randomUUID(), documentId, version, format: c.format, content: c.content, contentSha256: c.sha, bytes: c.bytes, createdBy: p.memberId, chunks: c.chunks });
+      await this.d.store.insertVersion(p.tenantId, { id: crypto.randomUUID(), documentId, version, format: c.format, content: c.content, contentSha256: c.sha, bytes: c.bytes, createdBy: p.memberId, chunks: c.chunks });
       await this.d.store.setCurrentVersion(p.tenantId, documentId, version);
     });
     return this.get(p, documentId);

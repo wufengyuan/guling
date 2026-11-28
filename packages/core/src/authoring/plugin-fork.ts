@@ -5,7 +5,7 @@
 // rules, then written by the authoring host's workspace sandbox into a NEW directory (`wsops seed`). The draft's version is
 // bumped; when the caller is not the author of the market entry the package gets a name of its own ("基于 X 修改": a new
 // entry on submission). Audited before anything is read (audit failure: refused). Never anything from DSH_HOME.
-import { createHash, randomBytes } from 'node:crypto';
+import { sha256Hex } from '../dsh-plugins/archive.ts';
 import type { AuditSink } from '../audit.ts';
 import type { Principal } from '../authz.ts';
 import { DomainError } from '../errors.ts';
@@ -81,7 +81,7 @@ export function bumpVersion(v: string): string {
 
 /** The derived package's own name: `<name>-mod-<6 hex of the member>` (scoped names keep their scope). */
 export function derivedName(name: string, memberId: string): string {
-  const tag = `-mod-${createHash('sha256').update(memberId).digest('hex').slice(0, 6)}`;
+  const tag = `-mod-${sha256Hex(new TextEncoder().encode(memberId)).slice(0, 6)}`;
   const base = name.endsWith(tag) ? name.slice(0, -tag.length) : name;
   return `${base.slice(0, 214 - tag.length)}${tag}`;
 }
@@ -186,7 +186,7 @@ export class PluginForkService {
     for (const f of take) {
       const data = await this.ports.readFile(archive, { name: c.packageName, version: c.version }, f.path);
       // The stored file list is the reference: a different content is never written.
-      if (createHash('sha256').update(data).digest('hex') !== f.sha256) throw new DomainError('integrity', '插件文件校验失败');
+      if (sha256Hex(data) !== f.sha256) throw new DomainError('integrity', '插件文件校验失败');
       let out = data;
       if (f.path === 'package.json') {
         const m = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
@@ -203,7 +203,7 @@ export class PluginForkService {
       await this.ports.seed(p.tenantId, created.instanceId, r.path, files);
     } catch {
       // The directory may exist from an earlier fork of the same version: a fresh name.
-      r.path = `${r.path}-${randomBytes(2).toString('hex')}`;
+      r.path = `${r.path}-${Buffer.from(crypto.getRandomValues(new Uint8Array(2))).toString('hex')}`;
       await this.ports.seed(p.tenantId, created.instanceId, r.path, files);
     }
     const absolute = `${created.workingDirectory.replace(/\/+$/, '')}/${r.path}`;

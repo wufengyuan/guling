@@ -57,6 +57,8 @@ export const EXCEPTIONS: Record<string, { reason: string; calls: number }> = {
   'apps/runtime-host/src/launcher/main.ts': { reason: '表 A A13（外部格式）：启动器白名单二进制的发布方 SHA-512', calls: 1 },
   'apps/runtime-host/src/personal/host.ts': { reason: '表 A A18（非密码用途）：宿主共享密钥等长后 timingSafeEqual', calls: 1 },
   'packages/core/src/authoring/authoring-service.ts': { reason: '表 A A11（外部格式候选）：创作草稿归档的内容地址', calls: 1 },
+  'packages/core/src/authoring/plugin-fork.ts': { reason: '表 A A11 / A16（外部格式 / 非密码用途）：修改插件时核对原插件文件杂凑与派生包名后缀（经 core 的 sha256Hex）', calls: 2 },
+  'packages/core/src/knowledge/service.ts': { reason: '表 A A16（非密码用途）：知识库文档版本的内容杂凑（判定"内容未变"与审计中的标题杂凑，经 core 的 sha256Hex）', calls: 1 },
   'packages/core/src/authoring/package-export.ts': { reason: '表 A A11 / A12（外部格式）：导出插件包时核对归档内容地址与根包的 npm 完整性值（经 core 的 sha256Hex / integrityOf）', calls: 1 },
   'packages/core/src/data-plugins/confirmation.ts': { reason: '表 A A15（非密码用途）：数据插件句柄命名空间 dp-…（工具签名 A7 经套件）', calls: 1 },
   'packages/core/src/data-plugins/mounts.ts': { reason: '表 A A15（非密码用途）：数据沙箱与挂载标识', calls: 3 },
