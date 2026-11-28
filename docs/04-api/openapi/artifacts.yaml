@@ -1,0 +1,271 @@
+openapi: 3.1.0
+info:
+  title: 古灵产物中心接口（工作台"沉淀为产物"；控制台 › 产物中心）
+  version: 0.1.0
+  description: |
+    规格 056 包 D（原型期，模块 9）。认证、错误结构与中文消息同 `internal.yaml`（HttpOnly Cookie `guling_session`；错误统一为
+    `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **沉淀**：成员把自己会话中的一轮助手回复沉淀为产物。请求只带会话、轮次（该轮用户消息事件的序号）、标题与发布范围；内容由 server
+    从该会话已存的事件中取出（会话须属于调用者，否则 404；该轮须已结束且有回复），**不接受客户端提交的内容**。标题与内容命中敏感标识
+    规则（身份证号、手机号、病历号）即 400 `sensitive-content`（只用合成数据）。
+
+    **状态**：范围"本人"（`private`）直接 `published`（只有作者可见）；"空间"与"租户"范围为 `draft` → 申请发布 `pending` →
+    `published` / `rejected`（退回后可再申请）；作者可撤回 `withdrawn`。**审核**：空间范围由该空间负责人、租户范围由租户管理员审核；
+    作者不能审核自己的产物（403 `self-review`）。**可见**：作者总是可见；已发布的空间范围产物对该空间成员可见，租户范围对本租户成员
+    可见；待审核的对审核人可见；控制台"产物中心"另对租户管理员（全部非本人范围）与空间负责人（自己空间的空间范围）列出非草稿产物。
+    列表不含内容，内容只在详情中返回（工作台与控制台按纯文本 / 受限 Markdown 显示）。
+
+    审计：`artifact.created` / `submitted` / `approved` / `rejected` / `withdrawn`（只记 id、范围、空间与状态，不记内容）；审计写入失败
+    即拒绝（503 `audit-unavailable`）。
+
+    错误码：400 `invalid`、`sensitive-content`；401 未登录；403 `forbidden`、`self-review`；404 `not-found`；409 `conflict`（状态已变化）；
+    503 `audit-unavailable`、`artifacts-unavailable`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: artifacts
+    description: 产物中心（规格 056）
+paths:
+  /api/artifacts:
+    get:
+      operationId: listArtifacts
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 我的产物 / 我可见的已发布产物
+      description: '`view=mine`：本人的全部产物（任何状态）；`view=published`（默认）：本人可见的已发布产物。最多 200 条，不含内容。'
+      parameters:
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: [mine, published] }
+      responses:
+        '200':
+          description: 产物（新修改的在前）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [artifacts]
+                properties:
+                  artifacts: { type: array, maxItems: 600, items: { $ref: '#/components/schemas/Artifact' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createArtifact
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 沉淀为产物
+      description: 内容由 server 从会话事件中取出，不接受客户端内容。范围"本人"直接发布；其他范围为草稿，另行申请发布。审计写入失败即拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sessionId, seq, title, scope]
+              properties:
+                sessionId: { type: string, format: uuid }
+                seq: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                title: { type: string, minLength: 1, maxLength: 100 }
+                scope: { $ref: '#/components/schemas/Scope' }
+      responses:
+        '201':
+          description: 已沉淀
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/artifacts/{artifactId}:
+    get:
+      operationId: getArtifact
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 产物详情（含内容）
+      description: 看不到的产物 404。`canReview` 表示调用者可以审核它。
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: 产物
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/artifacts/{artifactId}/submit:
+    post:
+      operationId: submitArtifact
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 申请发布（作者；草稿或已退回）
+      description: 只限作者，范围为空间或租户、状态为草稿或已退回；状态已变化 409。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: 已申请
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/artifacts/{artifactId}/approve:
+    post:
+      operationId: approveArtifact
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 批准发布（审核人；作者 403 self-review）
+      description: 空间范围由该空间负责人、租户范围由租户管理员批准；作者不能审核自己的产物。状态已变化 409。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: 已发布
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/artifacts/{artifactId}/reject:
+    post:
+      operationId: rejectArtifact
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 退回（审核人；作者 403 self-review）
+      description: 审核人可附退回意见（≤ 200 字，命中敏感标识规则 400 `sensitive-content`）。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                note: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: 已退回
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/artifacts/{artifactId}/withdraw:
+    post:
+      operationId: withdrawArtifact
+      x-req: [REQ-ART-001]
+      tags: [artifacts]
+      summary: 撤回（作者；已发布或待审核）
+      description: 只限作者；撤回后不再对他人可见。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: 已撤回
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Artifact' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/artifacts:
+    get:
+      operationId: listArtifactReviews
+      x-req: [REQ-ART-001]
+      x-authz: []
+      tags: [artifacts]
+      summary: 控制台产物中心（待审核 / 已发布 / 全部）
+      description: 租户管理员看全部非本人范围产物，空间负责人看自己空间的空间范围产物；草稿不列出；其他人 403。不含内容。
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/Status' }
+        - name: spaceId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 产物（新修改的在前，最多 200 条）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [artifacts]
+                properties:
+                  artifacts: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Artifact' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    ArtifactId:
+      name: artifactId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Scope: { type: string, enum: [private, space, tenant] }
+    Status: { type: string, enum: [draft, pending, published, rejected, withdrawn] }
+    Artifact:
+      type: object
+      additionalProperties: false
+      required: [id, spaceId, authorId, title, scope, status, sourceSessionId, sourceSeq, model, reviewNote, createdAt, updatedAt, submittedAt, decidedAt]
+      properties:
+        id: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        authorLogin: { type: string }
+        authorName: { type: string }
+        title: { type: string }
+        scope: { $ref: '#/components/schemas/Scope' }
+        status: { $ref: '#/components/schemas/Status' }
+        sourceSessionId: { type: string, format: uuid, description: 来源会话（只有作者能打开） }
+        sourceSeq: { type: integer, minimum: 1 }
+        model: { type: [string, 'null'], description: 来源会话所用模型 }
+        reviewNote: { type: [string, 'null'], description: 退回意见 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        submittedAt: { type: [string, 'null'], format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        canReview: { type: boolean, description: 调用者可以审核它（控制台列表与详情） }
+        content: { type: string, description: 回复文本（只在详情中返回；受限 Markdown，按纯文本或安全渲染显示） }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }

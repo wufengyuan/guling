@@ -1,0 +1,479 @@
+openapi: 3.1.0
+info:
+  title: 古灵评测与反馈接口（控制台 › 评测与反馈；工作台点赞 / 点踩）
+  version: 0.1.0
+  description: |
+    规格 056 包 D（原型期，模块 8）。认证、错误结构与中文消息同 `internal.yaml`（HttpOnly Cookie `guling_session`；错误统一为
+    `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **评测集**按空间，名称 + 最多 50 条用例；用例 = 输入提示 + 规则（`mustInclude[]`、`mustNotInclude[]`、可选 `regex`，至少一条）。
+    管理与查看：租户管理员（全部空间）与空间负责人（自己负责的空间）；成员 403，看不到的评测集与运行 404。内容只用合成数据：提示、
+    规则与名称写入前经敏感标识检测（身份证号、手机号、病历号），命中即 400 `sensitive-content`。
+
+    **运行**以发起人身份在该空间逐条新建会话、发送用例、等回合结束取最后一条助手回复（复用既有会话服务与事件流，不新增出域通道；
+    模型、准入与出域由会话服务按空间路由决定），按规则判定并记录回复摘要（前 2000 字）；单条 120 秒超时判失败；同一租户同时只跑
+    一个运行（409 `eval-busy`）；结束后关闭这些会话。发起人须能进入该空间（403）。运行详情给出通过率与同一评测集上一次已完成运行的
+    逐条对比（`new-fail` / `new-pass`）。
+
+    **反馈**：工作台对一条助手回复的点赞 / 点踩与意见（≤ 500 字），按（会话、轮次）保存，只有会话本人可写可读（他人的会话 404）；
+    轮次为该轮用户消息事件的序号，须有回复。控制台"点评"列表按空间列出，只给会话 id 前 8 位。
+
+    审计：`eval.set-created` / `eval.set-updated` / `eval.set-deleted`、`eval.run-started` / `eval.run-finished`、`feedback.recorded` /
+    `feedback.removed`（只记 id、计数与评分，不记内容）；审计写入失败即拒绝（503 `audit-unavailable`）。
+
+    错误码：400 `invalid`、`sensitive-content`；401 未登录；403 `forbidden`；404 `not-found`；409 `eval-busy`；503 `audit-unavailable`、
+    `evaluation-unavailable`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: evaluation
+    description: 评测集、运行与回归（规格 056）
+  - name: feedback
+    description: 回复反馈与点评（规格 056）
+paths:
+  /api/admin/spaces/{spaceId}/eval-sets:
+    get:
+      operationId: listEvalSets
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 空间的评测集
+      description: 租户管理员或该空间负责人；其他人 403。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      responses:
+        '200':
+          description: 评测集（新修改的在前）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sets]
+                properties:
+                  sets: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/EvalSet' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createEvalSet
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 新建评测集
+      description: 用例不带 `id`。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvalSetInput' }
+      responses:
+        '201':
+          description: 已新建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalSetDetail' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/eval-sets/{setId}:
+    get:
+      operationId: getEvalSet
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 评测集与用例
+      description: 租户管理员或该空间负责人；看不到的评测集 404。
+      parameters:
+        - $ref: '#/components/parameters/SetId'
+      responses:
+        '200':
+          description: 评测集与用例
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalSetDetail' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: updateEvalSet
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 修改评测集（名称与全部用例）
+      description: 带 `id` 的用例原位修改（保持与上次运行逐条对比），不带的新增，未列出的删除。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/SetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvalSetInput' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalSetDetail' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteEvalSet
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 删除评测集（连同其运行记录）
+      description: 正在运行的评测集 409 `eval-busy`。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/SetId'
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/eval-sets/{setId}/runs:
+    get:
+      operationId: listEvalRuns
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 评测集的运行（最近 50 次）
+      description: 服务重启中断的运行显示为 `failed`（`interrupted`）。
+      parameters:
+        - $ref: '#/components/parameters/SetId'
+      responses:
+        '200':
+          description: 运行（新的在前）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [runs]
+                properties:
+                  runs: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/EvalRun' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: startEvalRun
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 开始运行（后台逐条执行）
+      description: |
+        被测对象：空间默认（不填 `preset`）或该空间已发布的 preset 名称。以发起人身份新建会话，发起人须能进入该空间（403）。同一租户
+        已有运行 409 `eval-busy`。审计写入失败即拒绝。返回时状态为 `running`，结果在运行详情中逐条出现。
+      parameters:
+        - $ref: '#/components/parameters/SetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                preset: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' }
+                purpose: { $ref: '#/components/schemas/Purpose' }
+      responses:
+        '202':
+          description: 已开始
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalRun' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/eval-runs/{runId}:
+    get:
+      operationId: getEvalRun
+      x-req: [REQ-EVL-001]
+      x-authz: []
+      tags: [evaluation]
+      summary: 运行详情（通过率、逐条结果、与上次对比）
+      description: 逐条结果带回复摘要与失败原因码；`change` 为与同一评测集上一次已完成运行相比的变化。看不到的运行 404。
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 运行详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalRunDetail' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/feedback:
+    get:
+      operationId: listSessionFeedback
+      x-req: [REQ-EVL-002]
+      tags: [feedback]
+      summary: 我在该会话中的反馈
+      description: 只有会话本人；他人的会话 404。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 本会话各轮的反馈
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [feedback]
+                properties:
+                  feedback: { type: array, items: { $ref: '#/components/schemas/Feedback' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/sessions/{sessionId}/feedback/{seq}:
+    put:
+      operationId: putSessionFeedback
+      x-req: [REQ-EVL-002]
+      tags: [feedback]
+      summary: 对一轮回复点赞 / 点踩（可附意见）
+      description: 只有会话本人；该轮须有回复（404）。意见 ≤ 500 字，命中敏感标识规则 400 `sensitive-content`。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/Seq'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [rating]
+              properties:
+                rating: { $ref: '#/components/schemas/Rating' }
+                comment: { type: [string, 'null'], maxLength: 500 }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Feedback' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteSessionFeedback
+      x-req: [REQ-EVL-002]
+      tags: [feedback]
+      summary: 取消对一轮回复的反馈
+      description: 只有会话本人；审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/Seq'
+      responses:
+        '204': { description: 已取消 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/feedback:
+    get:
+      operationId: listFeedbackReview
+      x-req: [REQ-EVL-002]
+      x-authz: []
+      tags: [feedback]
+      summary: 点评列表（最近 200 条）
+      description: 租户管理员看全部空间，空间负责人看自己负责的空间（指定其他空间 403）；其他人 403。只给会话 id 前 8 位。
+      parameters:
+        - name: spaceId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: rating
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/Rating' }
+      responses:
+        '200':
+          description: 反馈（新的在前）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [feedback]
+                properties:
+                  feedback: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/FeedbackReviewRow' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    SpaceId:
+      name: spaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SetId:
+      name: setId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Seq:
+      name: seq
+      in: path
+      required: true
+      description: 该轮用户消息事件的序号
+      schema: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Purpose: { type: string, enum: [clinical, qc_audit, research] }
+    Rating: { type: string, enum: [up, down] }
+    RuleTexts:
+      type: array
+      maxItems: 10
+      items: { type: string, minLength: 1, maxLength: 200 }
+    EvalCaseInput:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        id: { type: string, format: uuid, description: 已有用例的 id（修改时保留，用于逐条对比） }
+        prompt: { type: string, minLength: 1, maxLength: 4000 }
+        mustInclude: { $ref: '#/components/schemas/RuleTexts' }
+        mustNotInclude: { $ref: '#/components/schemas/RuleTexts' }
+        regex: { type: [string, 'null'], maxLength: 200 }
+    EvalCase:
+      type: object
+      additionalProperties: false
+      required: [id, position, prompt, mustInclude, mustNotInclude, regex]
+      properties:
+        id: { type: string, format: uuid }
+        position: { type: integer, minimum: 0, maximum: 49 }
+        prompt: { type: string }
+        mustInclude: { type: array, items: { type: string } }
+        mustNotInclude: { type: array, items: { type: string } }
+        regex: { type: [string, 'null'] }
+    EvalSetInput:
+      type: object
+      additionalProperties: false
+      required: [name, cases]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        cases: { type: array, minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/EvalCaseInput' } }
+    EvalSet:
+      type: object
+      additionalProperties: false
+      required: [id, spaceId, name, createdBy, createdAt, updatedAt, caseCount]
+      properties:
+        id: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        name: { type: string }
+        createdBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        caseCount: { type: integer, minimum: 0 }
+    EvalSetDetail:
+      type: object
+      additionalProperties: false
+      required: [set, cases]
+      properties:
+        set: { $ref: '#/components/schemas/EvalSet' }
+        cases: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/EvalCase' } }
+    EvalRun:
+      type: object
+      additionalProperties: false
+      required: [id, setId, spaceId, startedBy, targetPreset, purpose, model, status, total, done, passed, failureCode, startedAt, finishedAt]
+      properties:
+        id: { type: string, format: uuid }
+        setId: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        startedBy: { type: string, format: uuid }
+        targetPreset: { type: [string, 'null'], description: 被测 preset（空为空间默认） }
+        purpose: { $ref: '#/components/schemas/Purpose' }
+        model: { type: [string, 'null'], description: 实际使用的模型（第一条用例的会话） }
+        status: { type: string, enum: [running, completed, failed] }
+        total: { type: integer, minimum: 0 }
+        done: { type: integer, minimum: 0 }
+        passed: { type: integer, minimum: 0 }
+        failureCode: { type: [string, 'null'], description: 运行失败原因（interrupted 服务重启中断、store-failed 记录失败） }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+    EvalResult:
+      type: object
+      additionalProperties: false
+      required: [caseId, position, passed, reasons, replyExcerpt, sessionId, durationMs, change]
+      properties:
+        caseId: { type: string, format: uuid }
+        position: { type: integer, minimum: 0 }
+        prompt: { type: string, description: 用例当前的输入提示（用例已删除时没有） }
+        passed: { type: boolean }
+        reasons:
+          type: array
+          items: { type: string }
+          description: 失败原因码：must-include:<序号>、must-not-include:<序号>、regex、no-reply、timeout、turn-failed、session-ended、session-failed
+        replyExcerpt: { type: string, maxLength: 2000 }
+        sessionId: { type: [string, 'null'], format: uuid }
+        durationMs: { type: [integer, 'null'] }
+        change: { type: string, enum: [new-fail, new-pass, still-pass, still-fail, new-case], description: 与上次已完成运行相比 }
+    EvalRunDetail:
+      type: object
+      additionalProperties: false
+      required: [run, results, previousRunId, newFailures, newPasses]
+      properties:
+        run: { $ref: '#/components/schemas/EvalRun' }
+        results: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/EvalResult' } }
+        previousRunId: { type: [string, 'null'], format: uuid }
+        newFailures: { type: integer, minimum: 0 }
+        newPasses: { type: integer, minimum: 0 }
+    Feedback:
+      type: object
+      additionalProperties: false
+      required: [seq, rating, comment, updatedAt]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        rating: { $ref: '#/components/schemas/Rating' }
+        comment: { type: [string, 'null'] }
+        updatedAt: { type: string, format: date-time }
+    FeedbackReviewRow:
+      type: object
+      additionalProperties: false
+      required: [sessionPrefix, seq, spaceId, memberId, memberLogin, memberName, rating, comment, updatedAt]
+      properties:
+        sessionPrefix: { type: string, maxLength: 8, description: 会话 id 前 8 位 }
+        seq: { type: integer, minimum: 1 }
+        spaceId: { type: string, format: uuid }
+        memberId: { type: string, format: uuid }
+        memberLogin: { type: string }
+        memberName: { type: string }
+        rating: { $ref: '#/components/schemas/Rating' }
+        comment: { type: [string, 'null'] }
+        updatedAt: { type: string, format: date-time }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }

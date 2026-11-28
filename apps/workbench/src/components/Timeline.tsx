@@ -1,9 +1,13 @@
 import { Think } from '@ant-design/x';
-import { Tag, Tooltip, message } from 'antd';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Checkbox, Input, Modal, Radio, Tag, Tooltip, message } from 'antd';
 import { useState, type ReactNode } from 'react';
+import { artifactsApi, type ArtifactScope } from '../api/artifacts.ts';
+import { ApiError } from '../api/client.ts';
+import { evaluationApi, feedbackKey, type Rating } from '../api/evaluation.ts';
 import { zh } from '../i18n/zh.ts';
 import { cleanReply, parseSkillLoad } from '../text/skillContent.ts';
-import { IconCopy, IconShare, IconThumbDown, IconThumbUp } from './icons.tsx';
+import { IconCopy, IconFile, IconShare, IconThumbDown, IconThumbUp } from './icons.tsx';
 import { SafeMarkdown } from './SafeMarkdown.tsx';
 import type { ExecutorView, Mark, PepView, Step, Timeline as TimelineModel, ToolCall, Turn } from '../timeline/model.ts';
 import { HandleText } from './HandleText.tsx';
@@ -133,7 +137,7 @@ export interface TurnExtras {
   onOpenSkill?: (name: string) => void;
   /** Spec 042 AC11: the in-conversation card of a forwarded kernel permission request. */
   renderPermission?: (step: Extract<Step, { kind: 'permission' }>) => ReactNode;
-  /** Spec 042 2026-11-23: the session (feedback is kept locally per session and turn; "分享" copies its link). */
+  /** Spec 042 2026-11-23 / spec 056: the session (feedback is stored on the server per session and turn; "分享" copies its link). */
   sessionId?: string;
   /** Spec 043 AC6: the "试用" card of a plugin-manager install request in an authoring session. */
   renderTrial?: (step: Extract<Step, { kind: 'trial' }>) => ReactNode;
@@ -188,35 +192,142 @@ export function ExecutorResult({ text }: { text: string }) {
   );
 }
 
-type Feedback = 'up' | 'down';
-const feedbackKey = (sessionId: string, seq: number) => `gl-feedback:${sessionId}:${seq}`;
-/** Like / dislike are recorded in this browser only for now (no server interface yet). */
-export function readFeedback(sessionId: string, seq: number): Feedback | undefined {
-  try {
-    const v = localStorage.getItem(feedbackKey(sessionId, seq));
-    return v === 'up' || v === 'down' ? v : undefined;
-  } catch {
-    return undefined;
-  }
-}
 /** The link of a session ("分享"): it opens only for its own member (sessions are private; others get 404). */
 export const sessionLink = (sessionId: string) => `${location.origin}${location.pathname}#/s/${sessionId}`;
 
 const copy = (text: string, done: string) => void navigator.clipboard?.writeText(text).then(() => void message.success(done), () => undefined);
+const errorText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
+
+/**
+ * Spec 056 package D: like / dislike and an optional comment are stored on the server per (session, turn) — only the
+ * session's owner can write or read them; the console's "点评" list shows them to the space owner and the tenant admin.
+ */
+function FeedbackButtons({ sessionId, seq }: { sessionId: string; seq: number }) {
+  const qc = useQueryClient();
+  const mine = useQuery({ queryKey: feedbackKey(sessionId), queryFn: () => evaluationApi.sessionFeedback(sessionId), retry: false, staleTime: 60_000 });
+  const saved = mine.data?.find((f) => f.seq === seq);
+  const [local, setLocal] = useState<{ rating: Rating | undefined } | undefined>(undefined);
+  const rating = local === undefined ? saved?.rating : local.rating;
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState(false);
+  const refresh = () => void qc.invalidateQueries({ queryKey: feedbackKey(sessionId) });
+  const vote = async (v: Rating) => {
+    const next = rating === v ? undefined : v;
+    setLocal({ rating: next });
+    try {
+      if (next === undefined) await evaluationApi.deleteFeedback(sessionId, seq);
+      else await evaluationApi.putFeedback(sessionId, seq, next, saved?.comment ?? null);
+      if (next === 'down' && !saved?.comment) {
+        setComment('');
+        setCommentOpen(true);
+      }
+    } catch (e) {
+      setLocal(undefined);
+      void message.error(errorText(e));
+    } finally {
+      refresh();
+    }
+  };
+  const sendComment = async () => {
+    setBusy(true);
+    try {
+      await evaluationApi.putFeedback(sessionId, seq, rating ?? 'down', comment.trim() === '' ? null : comment.trim());
+      setLocal({ rating: rating ?? 'down' });
+      setCommentOpen(false);
+      void message.success('已提交意见');
+    } catch (e) {
+      void message.error(errorText(e));
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  return (
+    <>
+      <button type="button" className={`gl-icon-btn${rating === 'up' ? ' is-on' : ''}`} aria-label="有帮助" title="有帮助" aria-pressed={rating === 'up'} onClick={() => void vote('up')} data-testid="feedback-up">
+        <IconThumbUp size={14} />
+      </button>
+      <button type="button" className={`gl-icon-btn${rating === 'down' ? ' is-on' : ''}`} aria-label="没帮助" title="没帮助" aria-pressed={rating === 'down'} onClick={() => void vote('down')} data-testid="feedback-down">
+        <IconThumbDown size={14} />
+      </button>
+      {rating !== undefined ? (
+        <button
+          type="button"
+          className="gl-link-button"
+          title={saved?.comment ?? '写意见'}
+          onClick={() => {
+            setComment(saved?.comment ?? '');
+            setCommentOpen(true);
+          }}
+          data-testid="feedback-comment"
+        >
+          {saved?.comment ? '已写意见' : '写意见'}
+        </button>
+      ) : null}
+      <Modal open={commentOpen} title="对这条回复的意见" okText="提交" cancelText="不写了" confirmLoading={busy} onOk={() => void sendComment()} onCancel={() => setCommentOpen(false)} destroyOnHidden>
+        <Input.TextArea aria-label="意见" value={comment} maxLength={500} showCount rows={4} placeholder="哪里不对、应该怎样回答（只写合成示例，不写真实患者信息）" onChange={(e) => setComment(e.target.value)} data-testid="feedback-comment-input" />
+      </Modal>
+    </>
+  );
+}
+
+/** Spec 056 package D: "沉淀为产物" — the server takes the reply text from the session's events (never from here). */
+function DepositButton({ sessionId, seq, reply }: { sessionId: string; seq: number; reply: string }) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [scope, setScope] = useState<ArtifactScope>('space');
+  const [submit, setSubmit] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const created = await artifactsApi.create({ sessionId, seq, title: title.trim(), scope });
+      if (scope !== 'private' && submit) await artifactsApi.submit(created.id);
+      setOpen(false);
+      void message.success(scope === 'private' ? '已沉淀为产物（仅本人可见）' : submit ? '已沉淀为产物并提交审核' : '已沉淀为产物（草稿）');
+    } catch (e) {
+      void message.error(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="gl-icon-btn"
+        aria-label="沉淀为产物"
+        title="沉淀为产物"
+        onClick={() => {
+          setTitle(reply.replace(/\s+/g, ' ').trim().slice(0, 30));
+          setOpen(true);
+        }}
+        data-testid="deposit-artifact"
+      >
+        <IconFile size={14} />
+      </button>
+      <Modal open={open} title="沉淀为产物" okText="沉淀" cancelText="取消" okButtonProps={{ disabled: title.trim() === '', ...({ 'data-testid': 'deposit-ok' } as object) }} confirmLoading={busy} onOk={() => void save()} onCancel={() => setOpen(false)} destroyOnHidden>
+        <div style={{ display: 'grid', gap: 12 }} data-testid="deposit-dialog">
+          <div className="gl-meta">内容为这条回复的全文（由服务端从会话记录中取出）。含真实身份证号、手机号或病历号的内容会被拒绝。</div>
+          <Input aria-label="产物标题" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} placeholder="标题" />
+          <Radio.Group value={scope} onChange={(e) => setScope(e.target.value as ArtifactScope)} aria-label="发布范围">
+            <Radio value="private">仅本人</Radio>
+            <Radio value="space">本空间（负责人审核）</Radio>
+            <Radio value="tenant">全院（租户管理员审核）</Radio>
+          </Radio.Group>
+          {scope !== 'private' ? (
+            <Checkbox checked={submit} onChange={(e) => setSubmit(e.target.checked)}>
+              立即提交审核
+            </Checkbox>
+          ) : null}
+        </div>
+      </Modal>
+    </>
+  );
+}
 
 function ReplyActions({ sessionId, seq, reply }: { sessionId: string | undefined; seq: number; reply: string }) {
-  const [fb, setFb] = useState<Feedback | undefined>(() => (sessionId === undefined ? undefined : readFeedback(sessionId, seq)));
-  const vote = (v: Feedback) => {
-    if (sessionId === undefined) return;
-    const next = fb === v ? undefined : v;
-    try {
-      if (next === undefined) localStorage.removeItem(feedbackKey(sessionId, seq));
-      else localStorage.setItem(feedbackKey(sessionId, seq), next);
-    } catch {
-      // storage unavailable: the choice stays on screen only
-    }
-    setFb(next);
-  };
   return (
     <>
       <button type="button" className="gl-icon-btn" aria-label={zh.shell.copy} title={zh.shell.copy} onClick={() => copy(reply, zh.shell.copied)}>
@@ -224,12 +335,8 @@ function ReplyActions({ sessionId, seq, reply }: { sessionId: string | undefined
       </button>
       {sessionId !== undefined ? (
         <>
-          <button type="button" className={`gl-icon-btn${fb === 'up' ? ' is-on' : ''}`} aria-label="有帮助" title="有帮助" aria-pressed={fb === 'up'} onClick={() => vote('up')} data-testid="feedback-up">
-            <IconThumbUp size={14} />
-          </button>
-          <button type="button" className={`gl-icon-btn${fb === 'down' ? ' is-on' : ''}`} aria-label="没帮助" title="没帮助" aria-pressed={fb === 'down'} onClick={() => vote('down')} data-testid="feedback-down">
-            <IconThumbDown size={14} />
-          </button>
+          <FeedbackButtons sessionId={sessionId} seq={seq} />
+          <DepositButton sessionId={sessionId} seq={seq} reply={reply} />
           <button type="button" className="gl-icon-btn" aria-label="分享" title="复制会话链接（只有你本人能打开）" onClick={() => copy(sessionLink(sessionId), '已复制会话链接')} data-testid="share">
             <IconShare size={14} />
           </button>

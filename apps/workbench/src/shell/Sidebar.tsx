@@ -1,11 +1,12 @@
 // Spec 042 2026-11-23 (DSH reference screenshots): the left sidebar — logo and collapse toggle, "新会话", nav items with
-// outline icons (插件, Agent 工厂 and 管理 for those with access, 更多), the "工作区" section where each space is a folder
+// outline icons (插件, 自动化任务, 产物 (spec 056 P1), Agent 工厂 and 管理 for those with access, 更多), the "工作区" section where each space is a folder
 // holding its sessions, and the member at the bottom (settings and the account menu).
 import { Dropdown, Input, Tooltip } from 'antd';
 import { useState, type ReactNode } from 'react';
 import type { Me, Session } from '../api/client.ts';
+import { ArtifactsPanel } from '../artifacts/ArtifactsPanel.tsx';
 import { SessionList } from '../components/SessionList.tsx';
-import { IconApps, IconClock, IconConsole, IconFactory, IconFolder, IconLogo, IconPlugin, IconPlusCircle, IconSearch, IconSettings, IconSidebar } from '../components/icons.tsx';
+import { IconApps, IconClock, IconConsole, IconFactory, IconFile, IconFolder, IconLogo, IconPlugin, IconPlusCircle, IconSearch, IconSettings, IconSidebar } from '../components/icons.tsx';
 import { formatUntil } from '../components/time.ts';
 import { zh } from '../i18n/zh.ts';
 
@@ -50,6 +51,8 @@ function NavItem({ icon, label, active, onClick, testId, extra }: { icon: ReactN
 
 export function Sidebar(p: SidebarProps) {
   const [search, setSearch] = useState<string>();
+  // Spec 056 P1: the 产物 panel (published artifacts the member may read, and their own).
+  const [artifacts, setArtifacts] = useState(false);
   if (p.collapsed) {
     return (
       <nav className="gl-side is-collapsed" data-testid="left-nav">
@@ -106,6 +109,8 @@ export function Sidebar(p: SidebarProps) {
       </button>
       <NavItem icon={<IconPlugin />} label={zh.wb.nav.plugins} active={p.active === 'plugins'} onClick={p.onPlugins} testId="nav-plugins" />
       <NavItem icon={<IconClock />} label="自动化任务" active={p.active === 'automation'} onClick={p.onAutomation} testId="nav-automation" />
+      <NavItem icon={<IconFile />} label="产物" active={artifacts} onClick={() => setArtifacts(true)} testId="nav-artifacts" />
+      <ArtifactsPanel open={artifacts} onClose={() => setArtifacts(false)} />
       {p.canFactory ? <NavItem icon={<IconFactory />} label={S.factory} active={p.active === 'factory'} onClick={p.onFactory} testId="nav-factory" /> : null}
       {p.canConsole ? <NavItem icon={<IconConsole />} label={S.console} active={p.active === 'console'} onClick={p.onConsole} testId="nav-console" /> : null}
       <Dropdown trigger={['click']} placement="bottomLeft" menu={{ items: moreItems }}>

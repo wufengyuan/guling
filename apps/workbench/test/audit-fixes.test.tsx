@@ -197,10 +197,11 @@ describe('规格 042 2026-11-23 回复与输入框（DSH 式）', () => {
 
   it('REQ-CH-008 回复下有复制、赞、踩与分享；输入框下有加号、权限模式、模型与发送', async () => {
     seq = 0;
-    localStorage.clear();
     const write = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: write }, configurable: true });
     const s = session({ instanceClass: 'personal' });
+    // Spec 056 package D: feedback is stored on the server (no longer in localStorage).
+    const calls = mockApi({ [`GET /api/sessions/${s.id}/feedback`]: { body: { feedback: [] } }, [`PUT /api/sessions/${s.id}/feedback/1`]: (b) => ({ body: { seq: 1, rating: (b as { rating: string }).rating, comment: null, updatedAt: '2026-11-28T08:00:00Z' } }) });
     renderWith(
       <Conversation
         session={s as never}
@@ -213,9 +214,12 @@ describe('规格 042 2026-11-23 回复与输入框（DSH 式）', () => {
     expect(screen.getByTestId('reply').querySelector('strong')!.textContent).toBe('答');
     await userEvent.click(screen.getByTestId('feedback-up'));
     expect(screen.getByTestId('feedback-up').getAttribute('aria-pressed')).toBe('true');
-    expect(localStorage.getItem(`gl-feedback:${s.id}:1`)).toBe('up');
+    await waitFor(() => expect(calls).toContainEqual({ key: `PUT /api/sessions/${s.id}/feedback/1`, body: { rating: 'up', comment: null } }));
     await userEvent.click(screen.getByTestId('feedback-down'));
-    expect(localStorage.getItem(`gl-feedback:${s.id}:1`)).toBe('down');
+    await waitFor(() => expect(calls).toContainEqual({ key: `PUT /api/sessions/${s.id}/feedback/1`, body: { rating: 'down', comment: null } }));
+    expect(localStorage.getItem(`gl-feedback:${s.id}:1`)).toBeNull();
+    // A dislike opens the comment box; closing it keeps the rating.
+    await userEvent.click(await screen.findByText('不写了'));
     await userEvent.click(screen.getByTestId('share'));
     expect(write).toHaveBeenCalledWith(expect.stringContaining(`#/s/${s.id}`));
     expect(screen.getByTestId('permission-mode').textContent).toContain('工作区内修改');

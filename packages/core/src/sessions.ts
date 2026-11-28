@@ -371,6 +371,7 @@ export class SessionService {
   private breakGlass: SessionBreakGlass | undefined;
   private presets: PresetSessionResolver | undefined;
   private plugins: PluginSessionResolver | undefined;
+  private listFilter: ((tenantId: string, memberId: string) => Promise<ReadonlySet<string>>) | undefined;
   /** Sessions being resumed after an in-place instance restart (spec 009); `done` resolves with the outcome. */
   private readonly recovering = new Map<string, { instanceId: string; done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
@@ -428,6 +429,11 @@ export class SessionService {
   /** Spec 036: preset resolution for new sessions and recovery (the preset service closes sessions through this one). */
   attachPresets(resolver: PresetSessionResolver): void {
     this.presets = resolver;
+  }
+
+  /** Spec 056 P1: session ids the member's list leaves out (evaluation sessions; attached after construction, no cycle). */
+  attachListFilter(filter: (tenantId: string, memberId: string) => Promise<ReadonlySet<string>>): void {
+    this.listFilter = filter;
   }
 
   /** Spec 038: plugin drafts for trial sessions (attached after construction, no cycle). */
@@ -1359,7 +1365,9 @@ export class SessionService {
     for (const spaceId of new Set(all.map((s) => s.spaceId))) {
       if (await this.tenancy.assertCanEnterSpace(p, spaceId).then(() => true, () => false)) allowed.add(spaceId);
     }
-    return all.filter((s) => allowed.has(s.spaceId) && (s.parentSessionId ?? null) === null);
+    // Spec 056 P1: sessions opened by an evaluation run are not listed (a failed lookup hides nothing: display only).
+    const hidden = this.listFilter === undefined ? new Set<string>() : await this.listFilter(p.tenantId, p.memberId).catch(() => new Set<string>());
+    return all.filter((s) => allowed.has(s.spaceId) && (s.parentSessionId ?? null) === null && !hidden.has(s.id));
   }
 
   /** Whether an open event stream may keep running (re-checked on every heartbeat). */
