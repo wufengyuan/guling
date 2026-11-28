@@ -259,6 +259,11 @@ export interface KernelAdapter {
    */
   authoringEnv?(registryUrl: string): Record<string, string>;
   /**
+   * Authoring guidance text (Markdown) the platform appends to an authoring instance's instruction chain: how a plugin
+   * for this kernel version must declare tools so that it loads. Present only when `capabilities.authoringComposition`.
+   */
+  readonly authoringInstructions?: string;
+  /**
    * Spec 055: the kernel's built-in rows (display data and which ones a member may switch off) and agent modes. Present
    * only with `personalComposition`; absent → the settings sections show nothing and members switch nothing off.
    */

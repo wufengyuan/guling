@@ -28,6 +28,7 @@ export class DshAdapter implements KernelAdapter {
   readonly profilePreparation?: ProfilePreparation;
   readonly permissionTools: { pluginManager: readonly string[]; parseInstallTarget?(input: unknown): InstallTarget };
   readonly authoringEnv?: (registryUrl: string) => Record<string, string>;
+  readonly authoringInstructions?: string;
   private readonly dialect: DshDialect;
   private readonly creatorSkillsDir: string | undefined;
   private readonly binPath: string;
@@ -50,7 +51,10 @@ export class DshAdapter implements KernelAdapter {
     this.permissionTools = authoring === undefined
       ? { pluginManager: dialect.permission.pluginManagerTools }
       : { pluginManager: dialect.permission.pluginManagerTools, parseInstallTarget: (input) => authoring.parseInstallTarget(input) };
-    if (authoring !== undefined) this.authoringEnv = (registryUrl) => authoring.registryEnv(registryUrl);
+    if (authoring !== undefined) {
+      this.authoringEnv = (registryUrl) => authoring.registryEnv(registryUrl);
+      this.authoringInstructions = authoring.guide;
+    }
     if (dialect.capabilities.profilePreparation === 'dsh-plugin-cli') this.profilePreparation = this.preparation(dialect);
   }
 

@@ -8,6 +8,8 @@ import { authoring, type Draft } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
 import { market } from '../api/market.ts';
 import { zh } from '../i18n/zh.ts';
+import { LoadStatusTag, usePluginLoadStatus } from '../plugins/PluginsPage.tsx';
+import type { PluginLoadStatus } from '../api/plugin-apps.ts';
 import { DraftFailure, SubmitDialog } from './SubmitDialog.tsx';
 import type { ForkInfo } from '../events/types.ts';
 
@@ -38,6 +40,18 @@ export function primaryDrafts<T extends { path: string; state: string }>(drafts:
   return { rows, hidden: drafts.length - rows.length };
 }
 
+/**
+ * 2026-11-28: what the authoring instance's own DSH says about a draft before it is exported — the load phase and startup
+ * diagnostic of its package, only when this very draft is the effective trial (otherwise the instance runs another
+ * build, or none). `failed` means the exported package fails to load in DSH too (e.g. a JSON Schema tool schema).
+ */
+export function draftLoadCheck(d: { id: string; rootName?: string | null }, trials: readonly { draftId?: string | null; effective: boolean }[], plugins: readonly PluginLoadStatus[] | undefined): { kind: 'active' | 'failed' | 'unverified'; diagnostic?: string } {
+  const live = trials.some((t) => t.draftId === d.id && t.effective);
+  const status = live && d.rootName ? plugins?.find((x) => x.packageName === d.rootName) : undefined;
+  if (status?.phase === 'failed') return { kind: 'failed', ...(status.diagnostic ? { diagnostic: status.diagnostic } : {}) };
+  return { kind: status?.phase === 'active' ? 'active' : 'unverified' };
+}
+
 // "导出插件包": the stored npm package, unchanged (installable in DSH with 插件 › 添加插件 or `dsh plugin add <file>`).
 const exportDraft = async (d: Draft) => {
   try {
@@ -61,6 +75,9 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
   const set = useQuery({ queryKey: ['authoring-trials', sessionId, latest], queryFn: () => authoring.trials(sessionId), refetchInterval: (q) => ((q.state.data?.trials ?? []).some((t) => !t.effective) ? 4000 : false) });
   const subs = useQuery({ queryKey: ['authoring-submissions', latest], queryFn: authoring.submissions, refetchInterval: (q) => ((q.state.data?.submissions ?? []).some((x) => x.state === 'packing' || x.state === 'scanning' || x.state === 'checking') ? 5000 : false) });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances });
+  // The authoring instance's own plugin list (DSH load phase and startup diagnostic of the trials).
+  const load = usePluginLoadStatus(sessionId);
+  const loadOf = (name: string | undefined | null) => (name ? load.data?.plugins.find((x) => x.packageName === name) : undefined);
   const inst = (instances.data ?? []).find((i) => i.instanceClass === 'authoring' && i.spaceId === spaceId && (i.status === 'ready' || i.status === 'starting'));
   // The input shows the directory the instance last asked to try until the member types something else.
   const [typed, setPath] = useState<string>();
@@ -163,8 +180,14 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
                     {t.rootVersion ? `@${t.rootVersion}` : ''}
                   </span>
                   <Tag color={t.effective ? 'green' : 'gold'}>{t.effective ? T.effective : T.pendingRestart}</Tag>
+                  {t.effective ? <LoadStatusTag status={loadOf(t.rootName)} /> : null}
                   {t.overrides ? <span className="gl-meta">{t.overrides}</span> : null}
                 </Space>
+                {t.effective && loadOf(t.rootName)?.phase === 'failed' ? (
+                  <div className="gl-meta" data-testid="trial-load-diagnostic" style={{ color: 'var(--gl-danger, #c0392b)', wordBreak: 'break-word' }}>
+                    {T.loadDiagnostic}：{(loadOf(t.rootName)?.diagnostic ?? zh.wb.plugins.loadFailedNoDiagnostic).slice(0, 300)}
+                  </div>
+                ) : null}
               </List.Item>
             )}
           />
@@ -187,25 +210,40 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
       {(data?.drafts ?? []).length === 0 ? (
         <Empty description={T.noDrafts} image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
-        draftRows.map((d) => (
+        draftRows.map((d) => {
+          const check = draftLoadCheck(d, data?.trials ?? [], load.data?.plugins);
+          return (
           <div key={d.id} data-testid="draft-row" style={{ borderBottom: '1px solid var(--rule)', padding: '6px 0' }}>
             <Space size={4} wrap>
               <span className="gl-mono">{d.path}</span>
               {d.rootName ? <span className="gl-mono">{d.rootName}</span> : null}
               {d.sha256 ? <span className="gl-mono gl-meta">{d.sha256.slice(0, 12)}</span> : null}
               <Tag color={STATE_COLOR[d.state] ?? 'default'}>{T.state[d.state] ?? d.state}</Tag>
-              {d.state === 'ready' || d.state === 'submitted' ? (
+              {(d.state === 'ready' || d.state === 'submitted') && check.kind === 'failed' ? (
+                <Popconfirm title={T.exportLoadFailed} okText={T.exportAnyway} cancelText={zh.cancel} onConfirm={() => void exportDraft(d)} okButtonProps={{ danger: true, 'data-testid': 'draft-export-anyway' } as never}>
+                  <Button size="small" type="link" danger data-testid="draft-export" title={T.exportPackageHint}>
+                    {T.exportPackage}
+                  </Button>
+                </Popconfirm>
+              ) : d.state === 'ready' || d.state === 'submitted' ? (
                 <Button size="small" type="link" data-testid="draft-export" title={T.exportPackageHint} onClick={() => void exportDraft(d)}>
                   {T.exportPackage}
                 </Button>
               ) : null}
+              {(d.state === 'ready' || d.state === 'submitted') && check.kind === 'unverified' ? <span className="gl-meta" data-testid="draft-load-unverified">{T.loadUnverified}</span> : null}
               <Button size="small" type="link" data-testid="draft-remove" onClick={() => void remove(d)}>
                 {T.remove}
               </Button>
             </Space>
+            {check.kind === 'failed' ? (
+              <div className="gl-meta" data-testid="draft-load-diagnostic" style={{ color: 'var(--gl-danger, #c0392b)', wordBreak: 'break-word' }}>
+                {T.loadDiagnostic}：{(check.diagnostic ?? zh.wb.plugins.loadFailedNoDiagnostic).slice(0, 300)}
+              </div>
+            ) : null}
             {d.state === 'rejected' ? <DraftFailure d={d} /> : null}
           </div>
-        ))
+          );
+        })
       )}
       {grouped.hidden > 0 ? (
         <Button size="small" type="link" onClick={() => setShowAllDrafts((v) => !v)} data-testid="drafts-show-all">

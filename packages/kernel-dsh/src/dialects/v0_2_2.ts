@@ -1,5 +1,6 @@
 import { KernelError, MAX_BUILD_PACKAGES, type HarnessEvent, type InstallTarget, type InstanceComposition, type KernelProfile } from '@guling/kernel-port';
 import { parseDumpConfig } from '../dump-config.ts';
+import { AUTHORING_GUIDE_V0_2_2 } from './authoring-guide-v0_2_2.ts';
 import { BASE_ROW_PACKAGES_V0_2_2, BASE_ROW_SHAPES_V0_2_2, BASE_ROWS_V0_2_2, KERNEL_TREE_PACKAGES_V0_2_2, ROW_KEYS_V0_2_2 } from './base-rows-v0_2_2.ts';
 import { BUILTIN_ROW_META_V0_2_2, PRESET_ROSTERS_V0_2_2 } from './builtin-meta-v0_2_2.ts';
 import { displayText, redact, redactText } from '../redact.ts';
@@ -462,6 +463,7 @@ export const v0_2_2: DshDialect = {
     },
     registryEnvNames: [REGISTRY_ENV],
     packShape: PACK_SHAPE,
+    guide: AUTHORING_GUIDE_V0_2_2,
   },
   profilePreparation: {
     // pnpm's update notifier would try the network at the end of every command.

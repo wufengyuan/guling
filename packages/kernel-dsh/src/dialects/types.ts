@@ -103,6 +103,8 @@ export interface DshDialect {
     registryEnvNames: readonly string[];
     /** PACK_SHAPE: the `package.json` key path marking a plugin directory (pack-draft.ts, wsops index-plugins). */
     packShape: { bundleKey: readonly string[] };
+    /** Authoring guide appended to the authoring instance's instructions (this version's tool schema DSL; contract-pinned). */
+    guide: string;
   };
   /** Profile preparation through `dsh plugin` (ADR-0045 "profile 准备"); spec 040 T001 E9 / E2. */
   profilePreparation: {

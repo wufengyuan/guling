@@ -3,7 +3,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tgzFileName } from '../../src/api/authoring.ts';
-import { DraftsPanel } from '../../src/authoring/DraftsPanel.tsx';
+import { DraftsPanel, draftLoadCheck } from '../../src/authoring/DraftsPanel.tsx';
 import { mockApi, renderWith, SPACE } from '../helpers.tsx';
 import { instance } from '../wb-fixtures.ts';
 import { DRAFT, DRAFT2, SESSION, trialSet } from './fixtures.ts';
@@ -41,6 +41,38 @@ describe('规格 043 工作台：草稿面板', () => {
     // only a plain npm-pack file name from Content-Disposition is used
     expect(tgzFileName('attachment; filename="synthetic-bmi-calc-0.1.0.tgz"')).toBe('synthetic-bmi-calc-0.1.0.tgz');
     expect(tgzFileName('attachment; filename="../x.sh"')).toBe('plugin.tgz');
+  });
+
+  it('REQ-PLG-005 试用中的草稿在创作实例 DSH 中加载失败时显示诊断，导出需再次确认', async () => {
+    const diagnostic = 'unsupported JSON schema: schema.required is not supported by the value schema DSL';
+    const effective = trialSet({ trials: [{ ...trialSet().trials[0], effective: true }] });
+    const calls = mockApi({
+      ...routes,
+      [`GET /api/authoring/sessions/${SESSION}/trials`]: { body: effective },
+      [`GET /api/sessions/${SESSION}/plugin-status`]: { body: { running: true, plugins: [{ packageName: '@guling-e2e/authored-echo', enabled: true, phase: 'failed', diagnostic }] } },
+      [`GET /api/authoring/drafts/${DRAFT}/package`]: { body: {} },
+    });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }));
+    renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} />);
+    expect((await screen.findByTestId('draft-load-diagnostic')).textContent).toContain(diagnostic);
+    expect(screen.getByTestId('trial-load-diagnostic').textContent).toContain(diagnostic);
+    expect(within(screen.getByTestId('trial-set')).getByTestId('plugin-load-status').textContent).toBe('加载失败');
+    // the first click only asks; the package is exported after "仍然导出"
+    await userEvent.click(within(screen.getAllByTestId('draft-row')[0]!).getByTestId('draft-export'));
+    expect(calls.some((c) => c.key === `GET /api/authoring/drafts/${DRAFT}/package`)).toBe(false);
+    await userEvent.click(await screen.findByTestId('draft-export-anyway'));
+    await vi.waitFor(() => expect(calls.some((c) => c.key === `GET /api/authoring/drafts/${DRAFT}/package`)).toBe(true));
+  });
+
+  it('REQ-PLG-005 草稿的加载检查只认作为生效试用的这一个草稿', () => {
+    const d = { id: DRAFT, rootName: '@x/p' };
+    const failed = [{ packageName: '@x/p', enabled: true, phase: 'failed', diagnostic: 'boom' }];
+    expect(draftLoadCheck(d, [{ draftId: DRAFT, effective: true }], failed)).toEqual({ kind: 'failed', diagnostic: 'boom' });
+    // not yet effective, or another draft is the trial: the instance's status says nothing about this draft
+    expect(draftLoadCheck(d, [{ draftId: DRAFT, effective: false }], failed)).toEqual({ kind: 'unverified' });
+    expect(draftLoadCheck(d, [{ draftId: DRAFT2, effective: true }], failed)).toEqual({ kind: 'unverified' });
+    expect(draftLoadCheck(d, [{ draftId: DRAFT, effective: true }], [{ packageName: '@x/p', enabled: true, phase: 'active' }])).toEqual({ kind: 'active' });
+    expect(draftLoadCheck(d, [{ draftId: DRAFT, effective: true }], undefined)).toEqual({ kind: 'unverified' });
   });
 
   it('REQ-CH-008 草稿面板说明残留并提供重置创作实例（二次确认）', async () => {

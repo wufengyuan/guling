@@ -594,7 +594,8 @@ export class SessionService {
       }
       workingDirectory = dir;
     } else {
-      workingDirectory = await workspaceSvc.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker).catch((error: unknown) => {
+      const guide = s.kind === 'authoring' && personalCfg !== undefined ? this.authoringGuide(await this.config.kernelVersionFor(s.tenantId, s.spaceId)) : '';
+      workingDirectory = await workspaceSvc.prepare(s.tenantId, s.spaceId, s.memberId, profile.instructionRootMarker, guide).catch((error: unknown) => {
         if (error instanceof DomainError && error.code === 'invalid') this.log({ level: 'alert', event: 'instructions.render-refused', tenantId: s.tenantId, spaceId: s.spaceId });
         throw error;
       });
@@ -942,6 +943,12 @@ export class SessionService {
     return { cfg, authoring: cfg.authoring };
   }
 
+  /** The kernel's authoring guide for an authoring instance's instructions ('' when the kernel gives none). */
+  private authoringGuide(kernelVersion: string): string {
+    const adapter = this.kernels.resolve(kernelVersion, 'personal')?.adapter ?? this.kernels.resolve(kernelVersion)?.adapter;
+    return adapter?.authoringInstructions ?? '';
+  }
+
   /** The member's authoring instance in the space (live or retained), if any. */
   async authoringInstanceOf(tenantId: string, memberId: string, spaceId: string): Promise<string | undefined> {
     const live = this.pool.personalLive(tenantId).find((r) => r.instanceClass === 'authoring' && r.personal?.memberId === memberId && r.personal.spaceId === spaceId);
@@ -981,7 +988,7 @@ export class SessionService {
     const kernelVersion = await this.config.kernelVersionFor(p.tenantId, spaceId);
     const profile = await this.config.profileFor(p.tenantId, spaceId, []);
     const ws = cfg.workspace();
-    const base = await ws.workspace.prepare(p.tenantId, spaceId, p.memberId, profile.instructionRootMarker);
+    const base = await ws.workspace.prepare(p.tenantId, spaceId, p.memberId, profile.instructionRootMarker, this.authoringGuide(kernelVersion));
     const workingDirectory = `${base}/${AUTHORING_WORKSPACE_SEGMENT}`;
     const existing = await this.authoringInstanceOf(p.tenantId, p.memberId, spaceId);
     const inputs = await this.authoringCompositionInputs(authoring, cfg, p.tenantId, p.memberId, spaceId, purpose, kernelVersion, existing);

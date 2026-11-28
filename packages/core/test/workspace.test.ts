@@ -27,6 +27,22 @@ describe('REQ-SES-005 工作目录与三级 AGENTS.md', () => {
     expect(fs.files.get(`${cwd}/AGENTS.md`)).toBe('回答简短');
   });
 
+  it('appends the platform note, then the authoring guide, to the tenant level only', async () => {
+    const store = new MemoryInstructions();
+    await store.put(T, 'tenant', T, '术语以院内术语表为准');
+    const fs = new MemoryFs();
+    const ws = new WorkspaceService('/data/ws', fs, store, { platformNote: '## 平台约定' });
+    await ws.prepare(T, S, M, '.guling-root', '## 创作约定\n');
+    expect(fs.files.get(`/data/ws/${T}/AGENTS.md`)).toBe('术语以院内术语表为准\n\n## 平台约定\n\n## 创作约定\n');
+    expect(fs.files.has(`/data/ws/${T}/${S}/AGENTS.md`)).toBe(false);
+    // Without a guide (personal sessions) only the platform note; with neither, the text as stored.
+    await ws.prepare(T, S, M);
+    expect(fs.files.get(`/data/ws/${T}/AGENTS.md`)).toBe('术语以院内术语表为准\n\n## 平台约定\n');
+    const empty = new MemoryFs();
+    await new WorkspaceService('/data/ws', empty, new MemoryInstructions()).prepare(T, S, M, '.guling-root', '## 创作约定');
+    expect(empty.files.get(`/data/ws/${T}/AGENTS.md`)).toBe('## 创作约定\n');
+  });
+
   it('writes the root marker named by the kernel profile, refusing unsafe names', async () => {
     const fs = new MemoryFs();
     const ws = new WorkspaceService('/data/ws', fs, new MemoryInstructions());

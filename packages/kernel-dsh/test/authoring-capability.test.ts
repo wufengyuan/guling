@@ -33,6 +33,11 @@ describe('规格 043 AC3 创作组合的能力门', () => {
       expect(typeof a.authoringEnv, version).toBe('function');
       expect(typeof a.profilePreparation!.mandatoryDisabledRow, version).toBe('function');
       expect(a.profilePreparation!.baseRows('authoring').length, version).toBeGreaterThan(0);
+      // 2026-11-28: the tool schema DSL guide for the authoring agent (contract: authoring-guide.contract.test.ts).
+      expect(a.authoringInstructions, version).toContain('`required: true`');
+      expect(a.authoringInstructions, version).toContain('additionalProperties');
+      expect(a.authoringInstructions, version).toContain('list_plugins');
+      expect(a.authoringInstructions, version).toContain("name: 'sidebar.right.pane.tab', key:");
     }
     // A dialect claiming the capability without the section (or the reverse) is refused at construction.
     expect(() => new DshAdapter({ version: '0.2.2-rc.2', binPath: '/x', probeDialect: rc2.id })).not.toThrow();

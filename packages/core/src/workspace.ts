@@ -154,9 +154,11 @@ export class WorkspaceService {
     this.log = options.log ?? (() => undefined);
   }
 
-  private withNote(text: string): string {
-    if (this.platformNote === '') return text;
-    return text.trim() === '' ? `${this.platformNote}\n` : `${text.replace(/\s+$/, '')}\n\n${this.platformNote}\n`;
+  /** The tenant level with the platform note and, for an authoring instance, the kernel's authoring guide appended. */
+  private withNote(text: string, extra = ''): string {
+    const note = [this.platformNote, extra.trim()].filter((x) => x !== '').join('\n\n');
+    if (note === '') return text;
+    return text.trim() === '' ? `${note}\n` : `${text.replace(/\s+$/, '')}\n\n${note}\n`;
   }
 
   private assertIds(rootMarker: string, ...ids: string[]): void {
@@ -341,8 +343,12 @@ export class WorkspaceService {
     return removed;
   }
 
-  /** Prepares /root/<tenant>/<space>/<member> with the AGENTS.md chain; returns the absolute working directory. */
-  async prepare(tenantId: string, spaceId: string, memberId: string, rootMarker: string = ROOT_MARKER): Promise<string> {
+  /**
+   * Prepares /root/<tenant>/<space>/<member> with the AGENTS.md chain; returns the absolute working directory.
+   * `extraNote`: fixed platform text appended to the tenant level after the platform note (an authoring instance's kernel
+   * authoring guide; each personal instance has its own instruction files, so it reaches no other instance).
+   */
+  async prepare(tenantId: string, spaceId: string, memberId: string, rootMarker: string = ROOT_MARKER, extraNote = ''): Promise<string> {
     if (!/^\.[A-Za-z0-9._-]{1,64}$/.test(rootMarker)) throw new DomainError('invalid', '根标记格式不正确');
     for (const id of [tenantId, spaceId, memberId]) if (!UUID.test(id)) throw new DomainError('invalid', '标识格式不正确');
     const levels: [InstructionScope, string, string][] = [
@@ -353,7 +359,7 @@ export class WorkspaceService {
     // Re-check at render time: rules may have tightened since the text was saved (spec 003 AC5: refuse). The texts carry
     // each scope's memory section (spec 056 C).
     const texts = await this.texts(tenantId, spaceId, memberId);
-    const rendered = levels.map(([scope, , dir]) => ({ dir, content: scope === 'tenant' ? this.withNote(texts[scope]) : texts[scope] }));
+    const rendered = levels.map(([scope, , dir]) => ({ dir, content: scope === 'tenant' ? this.withNote(texts[scope], extraNote) : texts[scope] }));
     await this.fs.ensureDir(levels[2]![2]);
     await this.fs.writeFile(`${levels[0]![2]}/${rootMarker}`, '');
     for (const { dir, content } of rendered) {
