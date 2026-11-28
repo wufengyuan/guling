@@ -285,3 +285,6 @@ export { clientPathOf, PLUGIN_APP_BODY_MAX, PluginAppService, type PluginApp, ty
 export * from './console-governance.ts';
 // Spec 056 package B: the knowledge base.
 export * as knowledge from './knowledge/index.ts';
+// Spec 056 package C: memory items (tenant / space / member) and their rendering into AGENTS.md.
+export { MemoryService, checkMemoryContent, MAX_CANDIDATES_PER_SCOPE, type MemoryDeps, type MemoryRecord, type NewMemoryRecord, type MemoryStore, type MemoryItemView, type MemorySummaryView, type MemorySummaryCounts, type MemoryStatus, type MemorySource } from './memory/memory.ts';
+export { MEMORY_HEADING, MAX_MEMORY_CHARS, MAX_CONFIRMED_PER_SCOPE, MAX_MEMORY_SECTION_BYTES, renderMemorySection, appendMemorySection, checkedMemorySection, memoryContentProblem, type MemoryReader, type MemoryScope } from './memory/render.ts';

@@ -84,6 +84,8 @@ export interface ServerDeps {
   governance?: import('@guling/core').ConsoleGovernanceService;
   /** Spec 056 package B: the knowledge base (absent → every knowledge route answers 503 `knowledge-unavailable`). */
   knowledge?: import('@guling/core').knowledge.KnowledgeService;
+  /** Spec 056 package C: memory items (absent → every memory route answers 503 `memory-unavailable`). */
+  memory?: import('@guling/core').MemoryService;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

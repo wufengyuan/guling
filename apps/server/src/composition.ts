@@ -98,7 +98,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge } from '@guling/core';
+  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge, MemoryService } from '@guling/core';
 import { CheckpointKeyring, mintModelTokenV3, mintModelTokenV4, type Sm2PublicKey, serviceTokenSignerFromPem, servicePublicPem, type ServiceTokenSigner, sealPackage, suiteFromEnv, verifiersFor, type CryptoSuite, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -153,6 +153,7 @@ import {
   PgAdminInstallsRepository,
   PgApprovalOverviewStore,
   PgKnowledgeStore,
+  PgMemoryStore,
   PgRowDisableRepository,
   PgMarketAdmission,
   PgSessionDataMounts,
@@ -824,7 +825,9 @@ export function composeServices(
     localTools: localToolsFor,
     spacePresets: (p, spaceId) => presets.listSpacePresets(p, spaceId),
   });
-  const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, suite, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
+  // Spec 056 package C (security review L7): confirmed memory items are rendered into AGENTS.md by BOTH workspaces.
+  const memoryStore = new PgMemoryStore(db);
+  const workspace = new WorkspaceService(runtime.workspaceRoot, runtime.fs ?? nodeWorkspaceFs, instructionStore, { log, suite, memory: memoryStore, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) });
   const sessions: SessionService = new SessionService({
     audit,
     tx,
@@ -864,7 +867,7 @@ export function composeServices(
             personal: {
               workspace: () => {
                 const fs = new HostInstructionFs(PERSONAL_WORKSPACE_ROOT);
-                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, suite, platformNote: PERSONAL_PLUGIN_MODIFY_NOTE, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
+                return { fs, workspace: new WorkspaceService(PERSONAL_WORKSPACE_ROOT, fs, instructionStore, { log, suite, memory: memoryStore, platformNote: PERSONAL_PLUGIN_MODIFY_NOTE, ...(runtime.presets?.budgetMarginBytes !== undefined ? { presetBudgetMarginBytes: runtime.presets.budgetMarginBytes } : {}) }) };
               },
               executable: pluginExecutable,
               involvesPatientData: (tenantId: string, spaceId: string) => dataProfileInvolves(runtime.dataPlaneInternalUrl, signer, tenantId, spaceId),
@@ -1587,6 +1590,8 @@ export function composeServices(
       governance,
       // Spec 056 package B: the knowledge base (tenant RLS; audit failure refuses the write).
       knowledge: new knowledge.KnowledgeService({ store: new PgKnowledgeStore(db), audit, tx }),
+      // Spec 056 package C: memory items (sensitive-content checks on write, confirm and render; audit failure refuses).
+      memory: new MemoryService({ store: memoryStore, audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       ...(pluginApps === undefined ? {} : { pluginApps }),
       kernelPermissions,
       credentials,

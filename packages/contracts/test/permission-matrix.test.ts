@@ -8,7 +8,7 @@ import { MATRIX_ROLES, PERMISSION_MATRIX } from '../src/index.ts';
 
 const DOCS = join(import.meta.dirname, '..', '..', '..', 'docs', '04-api', 'openapi');
 const ops = new Map<string, { method: string; path: string }>();
-for (const f of ['internal.yaml', 'admin-console.yaml', 'data-gateway.yaml', 'console-governance.yaml', 'knowledge.yaml']) {
+for (const f of ['internal.yaml', 'admin-console.yaml', 'data-gateway.yaml', 'console-governance.yaml', 'knowledge.yaml', 'memory.yaml']) {
   const doc = parse(readFileSync(join(DOCS, f), 'utf8')) as { paths: Record<string, Record<string, { operationId?: string }>> };
   for (const [path, item] of Object.entries(doc.paths)) for (const [method, op] of Object.entries(item)) if (op?.operationId) ops.set(op.operationId, { method: method.toUpperCase(), path });
 }

@@ -47,6 +47,8 @@ export const EXTERNAL_FREE_TEXT: readonly { column: string; detection?: string }
   { column: 'data_sources.disabled_reason' },
   // Spec 056 package B: a member-written title, checked before writing.
   { column: 'kb_documents.title', detection: 'sensitiveFindings（写入前，命中即拒绝）' },
+  // Spec 056 package C: memory items enter possibly-egress context (AGENTS.md), checked at every step.
+  { column: 'memory_items.content', detection: 'sensitiveFindings（写入、确认、渲染时）' },
 ];
 
 let db: ScratchDb;

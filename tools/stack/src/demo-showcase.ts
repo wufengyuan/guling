@@ -37,6 +37,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { archiveBytes, packDir, packFromRegistry, parseSpec, type RegistryRecord } from '../../plugin-archive/src/index.ts';
 import { cleanSmokeLeftovers, SMOKE_SPACE } from './smoke-cleanup.ts';
+import { seedMemoryDemo } from './demo-seed-memory.ts';
 
 const SPACE = '演示内科';
 /** Sample plugins for the platform market (synthetic fixtures). */
@@ -359,6 +360,8 @@ async function main(): Promise<void> {
 
   // The doctor's own plugin.
   const doc = caller(base, await loginCookie(base, tenantCode, 'doctor', doctor.password));
+  // Spec 056 package C: two synthetic memory candidates and a confirmed space memory (never fatal).
+  await seedMemoryDemo(admin, doc, spaceId, log).catch((e: unknown) => log(`演示记忆未就绪：${(e as Error).message}`));
   const mine = published[DOCTOR_PLUGIN];
   if (mine !== undefined) {
     const installs = JSON.stringify(await (await doc('GET', '/api/market/installs')).json());

@@ -25,6 +25,7 @@ import { ReviewPage } from './market/ReviewPage.tsx';
 import { ReviewQueue } from './market/ReviewQueue.tsx';
 import { OverviewPage } from './OverviewPage.tsx';
 import { KnowledgePage } from './knowledge/KnowledgePage.tsx';
+import { MemoryPage } from './memory/MemoryPage.tsx';
 import { ApprovalsPage } from './governance/ApprovalsPage.tsx';
 import { UnderConstruction } from './governance/common.tsx';
 import { DataPolicyPage } from './governance/DataPolicyPage.tsx';
@@ -95,7 +96,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
     },
     { key: 'g-models', label: '模型', children: managed ? [{ key: 'models' as const, label: '模型目录' }] : [] },
     {
-      // Spec 056 package B (knowledge base); package C (memory) replaced at integration.
+      // Spec 056 packages B (knowledge base) and C (memory).
       key: 'g-knowledge', label: '知识与记忆', children: managed ? [{ key: 'knowledge' as const, label: '知识库' }, { key: 'memory' as const, label: '记忆管理' }] : [],
     },
     {
@@ -176,7 +177,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
         {p === 'approvals' ? <ApprovalsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} canSeeBreakGlass={reviewer || owner} canReviewBreakGlass={reviewer} /> : null}
         {p === 'runtime' ? <RuntimePage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'knowledge' ? <KnowledgePage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
-        {p === 'memory' ? <UnderConstruction title="记忆管理" /> : null}
+        {p === 'memory' ? <MemoryPage tenantId={me.tenantId} isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'evaluation' ? <UnderConstruction title="评测与反馈" /> : null}
         {p === 'artifacts' ? <UnderConstruction title="产物中心" /> : null}
         {p === 'members' ? <MembersPage selfId={me.member.id} /> : null}

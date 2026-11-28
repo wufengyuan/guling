@@ -10,6 +10,7 @@ import { api } from '../api/client.ts';
 import { dataGateway } from '../api/data-gateway.ts';
 import { governanceApi } from '../api/governance.ts';
 import { kbApi } from '../api/knowledge.ts';
+import { memoryApi } from '../api/memory.ts';
 import { useManagedSpaces } from './governance/common.tsx';
 import { consoleHash, type ConsolePage } from './route.ts';
 
@@ -93,7 +94,11 @@ export function overviewCards(a: OverviewAccess, spaces: readonly { id: string; 
     },
     { n: 8, title: '评测与反馈', items: '评测集 · 回归 · 点评', status: 'building', page: 'evaluation', counts: [] },
     { n: 9, title: '产物中心', items: '沉淀 · 审核 · 发布', status: 'building', page: 'artifacts', counts: [] },
-    { n: 10, title: '记忆管理', items: '四个范围 · 确认 · 删除', status: 'building', page: 'memory', counts: [] },
+    {
+      n: 10, title: '记忆管理', items: '四个范围 · 确认 · 删除', status: 'done', page: 'memory',
+      // Spec 056 package C: candidates awaiting confirmation in the caller's scopes.
+      counts: [count('待确认记忆', managed, ['memory', 'summary'], memoryApi.summary, (d) => (d.tenantCandidates ?? 0) + d.spaceCandidates.reduce((n, s) => n + s.count, 0))],
+    },
     {
       n: 11, title: '审批与人工确认', items: '写回 · 紧急访问 · 提问', status: 'done', page: 'approvals',
       counts: [
