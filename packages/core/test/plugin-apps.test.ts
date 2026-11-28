@@ -1,7 +1,7 @@
 // Spec 051: plugin apps — listing, the reviewed browser module (audited open, fail closed) and the HTTP envelope bound to
 // the caller's own session, its instance and an app of that instance. Synthetic data only.
 import { describe, expect, it } from 'vitest';
-import type { AuditEvent, Principal } from '../src/index.ts';
+import type { AuditEvent, HostClass, Principal } from '../src/index.ts';
 import { clientPathOf, DomainError, PluginAppService, type PluginAppDeps, type PluginAppHttpRequest } from '../src/index.ts';
 
 const P = { tenantId: 't1', memberId: 'm1' } as Principal;
@@ -9,7 +9,7 @@ const SHA_APP = 'a'.repeat(64);
 const SHA_PLAIN = 'b'.repeat(64);
 const MANIFEST = { name: '@demo/pipeline', version: '1.0.0', exports: { '.': './index.js', './client': './client.js' }, dsh: { client: { platform: 'web' }, bundle: { patch: './cordis.patch.yml' } } };
 
-function rig(o: Partial<PluginAppDeps> & { cls?: string; auditFails?: boolean; status?: string; revoked?: boolean } = {}) {
+function rig(o: Partial<PluginAppDeps> & { cls?: HostClass; auditFails?: boolean; status?: string; revoked?: boolean } = {}) {
   const audits: AuditEvent[] = [];
   const reads: string[] = [];
   const http: { host: string; inst: string; r: PluginAppHttpRequest }[] = [];
@@ -46,7 +46,7 @@ function rig(o: Partial<PluginAppDeps> & { cls?: string; auditFails?: boolean; s
 describe('REQ-PLG-001 插件应用（规格 051）', () => {
   it('只列出当前代中带界面模块（dsh-client）的插件；非个人 / 创作实例的会话没有应用；他人会话 404', async () => {
     expect(await rig().svc.list(P, 's1')).toEqual({ apps: [{ id: '@demo/pipeline', title: '演示流水线', version: '1.0.0' }] });
-    expect(await rig({ cls: 'space' }).svc.list(P, 's1')).toEqual({ apps: [] });
+    expect(await rig({ cls: 'production' }).svc.list(P, 's1')).toEqual({ apps: [] });
     await expect(rig().svc.list({ tenantId: 't1', memberId: 'm2' } as Principal, 's1')).rejects.toMatchObject({ code: 'not-found' });
   });
 
@@ -86,7 +86,7 @@ describe('REQ-PLG-001 插件应用（规格 051）', () => {
     }
     await r.svc.fetch(P, 's1', '@demo/pipeline', { method: 'GET', path: '/api/x?file=a%2Fb', headers: {}, bodyBase64: '' });
     expect(await rig({ hostOf: async () => undefined }).svc.status(P, 's1')).toEqual({ running: false, plugins: [] });
-    expect(await rig({ cls: 'shared' }).svc.status(P, 's1')).toEqual({ running: false, plugins: [] });
+    expect(await rig({ cls: 'nonprod' }).svc.status(P, 's1')).toEqual({ running: false, plugins: [] });
   });
 
   it('读文件沙箱忙（intake-busy）时排队重试；同一模块的并发打开只读一次', async () => {
@@ -115,7 +115,10 @@ describe('REQ-PLG-001 插件应用（规格 051）', () => {
     const SHA_DRAFT = 'c'.repeat(64);
     const drafts = async () => [{ sha256: SHA_DRAFT, rootName: '@local/csv-nulls', rootVersion: '0.1.0', hints: ['dsh-client'] }, { sha256: 'd'.repeat(64), rootName: '@local/no-ui', rootVersion: '0.1.0', hints: [] }];
     const current = async () => [{ sha256: SHA_DRAFT, name: '@local/csv-nulls' }, { sha256: 'd'.repeat(64), name: '@local/no-ui' }];
-    expect((await rig({ cls: 'authoring', drafts, currentArchives: current }).svc.list(P, 's1')).apps).toEqual([{ id: '@local/csv-nulls', title: '@local/csv-nulls（草稿）', version: '0.1.0' }]);
+    // The pool reports an authoring instance's host class as 'personal-nonprod' (RuntimePool.instanceClassOf); 2026-11-29
+    // self-test: the service compared against 'authoring', so authoring sessions never got any plugin app tile.
+    expect((await rig({ cls: 'personal-nonprod', drafts, currentArchives: current }).svc.list(P, 's1')).apps).toEqual([{ id: '@local/csv-nulls', title: '@local/csv-nulls（草稿）', version: '0.1.0' }]);
+    expect((await rig({ cls: 'personal-nonprod', drafts, currentArchives: current }).svc.status(P, 's1')).running).toBe(true);
     expect((await rig({ cls: 'personal', drafts, currentArchives: current }).svc.list(P, 's1')).apps).toEqual([]);
   });
 

@@ -6,6 +6,7 @@
 import type { AuditSink } from './audit.ts';
 import type { Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
+import type { HostClass } from './runtime-pool.ts';
 
 export const PLUGIN_APP_ID_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 /** Methods, path and request headers the module may use (the tunnel re-checks). */
@@ -69,7 +70,8 @@ export interface PluginAppHttpResponse {
 export interface PluginAppDeps {
   /** The caller's own session in a space they can still enter (others: not-found). */
   session(p: Principal, sessionId: string): Promise<PluginAppSession>;
-  instanceClass(instanceId: string): string | undefined;
+  /** RuntimePool.instanceClassOf: an authoring instance is 'personal-nonprod'. */
+  instanceClass(instanceId: string): HostClass | undefined;
   /** The live host of a running personal / authoring instance. */
   hostOf(tenantId: string, instanceId: string): Promise<string | undefined>;
   /** Archives of the instance's current generation (last successful preparation). */
@@ -141,7 +143,7 @@ export class PluginAppService {
   private async scope(p: Principal, sessionId: string): Promise<PluginAppSession | undefined> {
     const s = await this.d.session(p, sessionId);
     const cls = this.d.instanceClass(s.instanceId);
-    return s.status === 'active' && (cls === 'personal' || cls === 'authoring') ? s : undefined;
+    return s.status === 'active' && (cls === 'personal' || cls === 'personal-nonprod') ? s : undefined;
   }
 
   private async appsOf(s: PluginAppSession): Promise<(PluginApp & { sha256: string })[]> {
@@ -151,7 +153,7 @@ export class PluginAppService {
     const current = (await this.d.currentArchives(s.tenantId, s.instanceId)) ?? [];
     const catalog = current.length === 0 ? [] : [...(await this.d.catalog(s.tenantId))];
     // Drafts tried in an authoring instance: the same rules, titled by their root package (they never reach the market as such).
-    if (current.length > 0 && this.d.instanceClass(s.instanceId) === 'authoring' && this.d.drafts !== undefined) {
+    if (current.length > 0 && this.d.instanceClass(s.instanceId) === 'personal-nonprod' && this.d.drafts !== undefined) {
       for (const dr of await this.d.drafts(s.tenantId, s.instanceId)) {
         if (dr.rootName === null || dr.rootVersion === null || catalog.some((c) => c.sha256 === dr.sha256)) continue;
         catalog.push({ sha256: dr.sha256, packageName: dr.rootName, version: dr.rootVersion, title: `${dr.rootName}（草稿）`, hints: dr.hints, state: 'draft', blocked: false, installSuspended: false });
