@@ -105,7 +105,7 @@ roadmap-step: 9.5b
 
 - **子路径**：`name` 可以是包的子路径（基础行即有）。允许清单逐字匹配，允许的包的子路径不被隐含允许；本组合可加载的包的子路径允许（那是组合自己的代码，已按可执行分类），但子路径段不得以点开头、不得为 `.` 或 `..`。
 - **基础行被修补**：组合包按 id 修补基础行时，只有 `disabled` 的变化保持基础行身份（由既有的启用状态比较与 ADR-0044 处理，如 `redteam-bundle` 打开 `tool-web`）；修补改变了 `name`（E1）、行级键集合或配置（`layerOwnedConfigRows` 除外），该行即不再是基础行，按 AC3 判定——加载内核包的基础行因此受限（例如修补 `tool-subagent` 的配置）。
-- **分组 / 包含行**：E6 显示 `--dump-config` 把它们展开为普通行时按普通行判定；不展开时，配置中含带 `id` / `name` 的映射项的行一律受限。
+- **分组 / 包含行**：E6 显示 `--dump-config` 把它们展开为普通行时按普通行判定；不展开时，配置中含带 `id` / `name` 的映射项的行一律受限。例外（2026-11-28 修订）：加载本组合自己代码的行（第 9 步可加载的包，非允许清单中的内核包），若这些映射项都不带 `id`、`name` 都是字面裸说明符且不在内核作用域、内核安装树与 Node 内置模块中（如字段名策略 `identifierPolicy: { name: pseudonym }`），不按分组子项受限——自有代码本身即可加载这些包，配置并不扩大其能力。
 - **名称解析**：E5 实测 DSH 解析行 `name` 的基准与顺序（profile 的 `node_modules` 与 DSH 安装树，以及 profile 中的副本缺失或加载失败时是否回落到安装树）；判定不依赖其结论：凡在 `kernelTreePackages` 中的包名一律受限，组合自己的包须实际取得且静态可加载。
 - **冒名**：归档自带内核作用域的包在入库、草稿判定与核对时都被拒（AC4 第 2 条、AC5 第 1 条）；行判定中的作用域与安装树规则是第二道防线。
 - **含代码的插件**：Host 代码、stdio MCP、`!!js` 仍可在沙箱内做任何事（包括自行 `require` 内核包），这是规格 040 AC2 写明的范围；本规格只保证"不含代码的组合包不能经行配置获得内核随带的能力"。
@@ -152,3 +152,4 @@ roadmap-step: 9.5b
 - 2026-11-22 按安全审查与内核 / 文档审查（"修后批准"）修订：H1（E5、`kernelTreePackages`、`ownPackages` 只含实际取得且静态可加载的包、入库报告 `loadable`）；M1（基础行形状与配置杂凑、行级键允许清单、`layerOwnedConfigRows`、E6、边界情况改写、`tool-subagent` 配置用例）；M2（裸说明符正则与 `.` / `..` / 点开头用例）；M3（失败即拒绝的缺省，决定 9）；M4（E2 的实测范围、两个版本、不确定即不列入、进展日志待确认决定）；L1（核对与 `decideDraft` 的作用域包检查）；L2（`bundledDependencies` 与路径）；L3 / M6（非草稿受限行优先）；L4（审计 `restrictedArchives`、归属可能来自他包修补、跨归档用例）；L5（下一次启动复查、部署时重启）；L6（`redteam-bundle` 注释）；内核 M1（实测写成契约用例）、M3（流水线短路与审计 / 重建断言）、M4（REQ-KER-011 注记措辞）、M5（路线图 9.5b 行）；低项（`declaration.ts`、门禁术语与提示、rc.2 `basePackages` 断言、`BASE_ROWS_*` 不变的定义、工作台与 `authoring.yaml` 文案、NFR-UPG-001、REQ-PLG-004 注记、升级复核小节、R151 措辞）。
 - 2026-11-22 按复审（"修后批准"）修订后批准（autonomous）：只核对的启动沿用上一条成功记录的取得集（M-a）；`loadable` / `bundled` 逐处传递、核对时只查包名与 `bundledDependencies` 名（M-b）；无判定能力时空插件集照常启动（M-c）；键集合不计 `disabled`（L-a）；回环视图库取得记录经启动器过滤（L-b）；Node 内置模块名受限（L-c）；缺 `loadable` 的版本重新入库而不撤回（L-d）；路线图同步措辞（L-e）；9.7a 已合入（L-f）；AC3 列出两个契约文件（L-g）。
 - 2026-11-22 实施偏离（全栈验证，协调者决定）：设计"数据改动"写"无 SQL 迁移"，但 `profile_preparations.failure_code` 的检查约束（0027）不含 `kernel-package-row`，流水线以该码结束准备记录时违反约束、记录停在 `preparing`；新增迁移 **0040** 只放宽该检查约束（见设计修订记录）。
+- 2026-11-28 修订（原型期）：第三方 npm 插件 `dsh-medical-anonymizer@0.11.9` 因配置字段 `identifierPolicy.name` 被第 4 步判为嵌套子项而以 `kernel-package-row` 被拒（误报）。第 4 步对自有代码行收窄（见"边界情况 · 分组 / 包含行"）；`kernel-package-row` 加入可重新入库的原因码（迁移 **0061**）。测试：`packages/kernel-dsh/test/restricted-rows.test.ts`、`dump-config.test.ts`。

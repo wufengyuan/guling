@@ -71,7 +71,10 @@ kernelScopePackage?(name: string): boolean;
            ∧ r.keys \ {disabled} = shape.keys \ {disabled}（键集合不计 `disabled`）∧ r.otherSha256 = shape.otherSha256（id / name / disabled / config 以外的行级值，从不豁免）
            ∧ (r.id ∈ layerOwnedConfigRows[policy] ∨ r.configSha256 = shape.configSha256)
                                                                       → 不受限
-4. E6 结论为"不展开" ∧ r.nested                                       → 受限
+4. E6 结论为"不展开" ∧ r.nested
+   ∧ ¬(自有代码行 ∧ 每个嵌套映射项都无 id、name 为字面裸说明符且不满足第 6–8 步)  → 受限
+   （2026-11-28 修订：自有代码行 = 第 5–8 步都不命中且 packageOf(P) ∈ ownPackages。嵌套 name 只要求"非外来"，
+    不要求属于 ownPackages——这是有意的不对称：自有代码本身即可加载这类包；顶层 name 仍须属于 ownPackages）
 5. P ∈ allowed（逐字）                                                → 不受限
 6. kernelScope.test(P)                                                → 受限
 7. kernelTreePackages 缺失 ∨ packageOf(P) ∈ kernelTreePackages        → 受限

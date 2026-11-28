@@ -87,5 +87,8 @@ describe('REQ-KER-011 行加载的包与形状（规格 050 AC1）', () => {
     expect(one('    id: p\n    name: P\n').nested).toBe(false);
     expect(one('    plugins:\n      - id: c\n        name: y\n').nested).toBe(true);
     expect(parseRowShapes('# == @x/b\n- id: g\n  name: x\n  group: true\n  config:\n    - name: y\n')[0]).toMatchObject({ nested: true, keys: ['config', 'group', 'id', 'name'] });
+    // The entries themselves: id presence and the literal name (null when computed / not a string; absent without name).
+    expect(one('    a:\n      name: p\n    b:\n      - id: c\n        name: !!js f()\n      - id: d\n      - name: 7\n').nestedEntries).toEqual([{ id: false, name: 'p' }, { id: true, name: null }, { id: true }, { id: false, name: null }]);
+    expect(one('    a: 1\n').nestedEntries).toEqual([]);
   });
 });

@@ -261,8 +261,9 @@ async function main(): Promise<void> {
     };
     await waitChecked();
     // Rejected by an earlier intake (e.g. sample files before the NFR-SEC-010 revision, or an icon attribute before the
-    // allowlist accepted it): recheck once with the current intake rules.
-    if (meta.state === 'rejected' && (meta.rejectCode === 'icon-unsafe' || (meta.rejectCode === 'sensitive-root' && exemptSamples !== undefined))) {
+    // allowlist accepted it, or a config field named `name` before spec 050's 2026-11-28 revision): recheck once with the
+    // current intake rules.
+    if (meta.state === 'rejected' && (meta.rejectCode === 'icon-unsafe' || meta.rejectCode === 'kernel-package-row' || (meta.rejectCode === 'sensitive-root' && exemptSamples !== undefined))) {
       const rc = await admin('POST', `/api/platform/market/versions/${ids.versionId}/recheck`, {});
       if (![200, 204].includes(rc.status)) throw new Error(`重新入库 ${rc.status} ${(await rc.text()).slice(0, 200)}`);
       meta.state = 'checking';

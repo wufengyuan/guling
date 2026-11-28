@@ -88,6 +88,60 @@
     plugins:
       - id: inner
         name: '@deepseek-ai/dsh-tool-bash'
+- id: own-config-name
+  name: '@guling-e2e/own'
+  config:
+    identifierPolicy:
+      name: pseudonym
+      phone: mask
+    columns:
+      - name: patient
+        strategy: pseudonym
+- id: own-config-name-kernel
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      - name: '@deepseek-ai/dsh-tool-bash'
+- id: own-config-name-tree
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      - name: yaml
+- id: own-config-name-path
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      - name: ./evil.mjs
+- id: own-config-name-builtin
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      name: child_process
+- id: own-config-name-js
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      name: !!js "require('x')"
+- id: own-config-name-num
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      name: 42
+- id: own-config-id
+  name: '@guling-e2e/own'
+  config:
+    extra:
+      id: x
+- id: allowed-config-name
+  name: '@deepseek-ai/dsh-skill-filesystem'
+  config:
+    extra:
+      name: pseudonym
+- id: other-config-name
+  name: '@guling-e2e/undeclared'
+  config:
+    extra:
+      name: pseudonym
 - id: impostor
   name: '@deepseek-ai/dsh-tools'
 # == @guling-e2e/own, patched by @guling-e2e/evil

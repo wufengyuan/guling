@@ -140,8 +140,17 @@ export interface RowShape {
   configSha256: string;
   /** Security review L1: SHA-256 of the canonical row-level values other than `id`, `name`, `disabled` and `config` (e.g. `inject`). */
   otherSha256: string;
-  /** Whether a mapping with an `id` or `name` key appears anywhere below the `config` node (group / include entries). */
+  /** Whether a mapping with an `id` or `name` key appears anywhere below the `config` node (possible group / include entries; for own-code rows `nestedEntries` decides step 4). */
   nested: boolean;
+  /** Those mappings (empty when `nested` is false). */
+  nestedEntries: NestedEntry[];
+}
+
+/** A mapping with an `id` or `name` key below a row's `config` node. */
+export interface NestedEntry {
+  id: boolean;
+  /** The literal untagged `name` string; `null` when computed, tagged or not a string; absent when the mapping has no `name`. */
+  name?: string | null;
 }
 
 const MAX_CANON_NODES = 200_000;
@@ -164,14 +173,22 @@ function canonical(node: unknown, doc: Document, budget: { n: number }, depth = 
   return fail('unrecognised config node');
 }
 
-/** Whether a mapping with an `id` or `name` key appears strictly below `node` (same node budget as `canonical`). */
-function hasNestedEntry(node: unknown, doc: Document, budget: { n: number }, depth = 0): boolean {
+/**
+ * The mappings with an `id` or `name` key strictly below `node` (same node budget as `canonical`): whether each has an
+ * `id`, and its `name` as a literal untagged string (`null` when computed, tagged or not a string; absent → undefined).
+ * A matched mapping's own children are searched too.
+ */
+function nestedEntries(node: unknown, doc: Document, budget: { n: number }, depth = 0, out: NestedEntry[] = []): NestedEntry[] {
   if (++budget.n > MAX_CANON_NODES || depth > 64) fail('config too complex');
-  if (isAlias(node)) return hasNestedEntry(node.resolve(doc), doc, budget, depth + 1);
-  const below = (child: unknown) => (isMap(child) && (child.has('id') || child.has('name'))) || hasNestedEntry(child, doc, budget, depth + 1);
-  if (isSeq(node)) return node.items.some(below);
-  if (isMap(node)) return node.items.some((pair) => below(pair.value));
-  return false;
+  if (isAlias(node)) return nestedEntries(node.resolve(doc), doc, budget, depth + 1, out);
+  const below = (child: unknown) => {
+    const target = isAlias(child) ? child.resolve(doc) : child;
+    if (isMap(target) && (target.has('id') || target.has('name'))) out.push({ id: target.has('id'), ...(target.has('name') ? { name: literalString(target.get('name', true)) } : {}) });
+    nestedEntries(child, doc, budget, depth + 1, out);
+  };
+  if (isSeq(node)) for (const item of node.items) below(item);
+  else if (isMap(node)) for (const pair of node.items) below(pair.value);
+  return out;
 }
 
 /** Security review L1: canonical text of a row's own values other than `id`, `name`, `disabled` and `config`. */
@@ -194,6 +211,7 @@ export function parseRowShapes(stdout: string): RowShape[] {
     });
     const config = map.get('config', true);
     const hasConfig = map.has('config');
+    const entries = hasConfig ? nestedEntries(config, doc, { n: 0 }) : [];
     return {
       id: row.id,
       bundle: row.bundle,
@@ -201,7 +219,8 @@ export function parseRowShapes(stdout: string): RowShape[] {
       keys: keys.toSorted(),
       configSha256: hasConfig ? createHash('sha256').update(canonical(config, doc, { n: 0 })).digest('hex') : 'absent',
       otherSha256: createHash('sha256').update(otherValues(map, doc)).digest('hex'),
-      nested: hasConfig && hasNestedEntry(config, doc, { n: 0 }),
+      nested: entries.length > 0,
+      nestedEntries: entries,
     };
   });
 }
@@ -250,7 +269,13 @@ const sameKeys = (a: readonly string[], b: readonly string[]) => {
   return x.length === y.length && x.every((k, i) => k === y[i]);
 };
 
-/** Spec 050 AC3 / design §4: whether one row is restricted (first matching step decides). */
+/**
+ * Spec 050 AC3 / design §4: whether one row is restricted (first matching step decides). Step 4 (spec 050 revision
+ * 2026-11-28): a row loading the composition's own code may carry config mappings with a `name` key (e.g. a field-name
+ * policy `{ name: pseudonym }`) when none of them has an `id` and every `name` is a literal bare specifier outside the
+ * kernel scope, the kernel's install tree and the Node built-ins — the own code could load those itself. Rows of allowed
+ * kernel packages, of any other package, or with an `id`, a computed name or a kernel / path / built-in name stay restricted.
+ */
 export function rowRestricted(r: RowShape, rule: RowPackageRule, policy: CompositionPolicy, ownPackages: ReadonlySet<string>): boolean {
   const shapes = rule.baseRowShapes[policy];
   if (shapes === undefined) fail(`no base row shapes for ${policy}`);
@@ -261,12 +286,25 @@ export function rowRestricted(r: RowShape, rule: RowPackageRule, policy: Composi
   if (base !== undefined && Object.hasOwn(rule.basePackages, r.id) && P === rule.basePackages[r.id] && sameKeys(r.keys, base.keys) && r.otherSha256 === base.otherSha256) {
     if ((rule.layerOwnedConfigRows[policy] ?? []).includes(r.id) || r.configSha256 === base.configSha256) return false; // 3
   }
-  if (rule.nestedRestricted && r.nested) return true; // 4
+  if (rule.nestedRestricted && r.nested && !(ownPackageRow(P, rule, ownPackages) && r.nestedEntries.every((e) => !e.id && typeof e.name === 'string' && !foreignSpecifier(e.name, rule)))) return true; // 4
   if (rule.allowed.includes(P)) return false; // 5
-  if (rule.kernelScope.test(P)) return true; // 6
-  if (rule.kernelTreePackages === undefined || rule.kernelTreePackages.has(packageOf(P))) return true; // 7
-  if (!BARE.test(P) || isBuiltin(packageOf(P))) return true; // 8
+  if (foreignSpecifier(P, rule)) return true; // 6, 7, 8
   return !ownPackages.has(packageOf(P)); // 9, 10
+}
+
+/**
+ * Steps 6–8: a kernel-scope package, a package of the kernel's install tree (every package without the list), a path /
+ * URL / non-bare specifier or a Node built-in.
+ */
+function foreignSpecifier(P: string, rule: RowPackageRule): boolean {
+  if (rule.kernelScope.test(P)) return true;
+  if (rule.kernelTreePackages === undefined || rule.kernelTreePackages.has(packageOf(P))) return true;
+  return !BARE.test(P) || isBuiltin(packageOf(P));
+}
+
+/** Whether a row loads the composition's own code (steps 5–10 would pass it through step 9 only). */
+function ownPackageRow(P: string, rule: RowPackageRule, ownPackages: ReadonlySet<string>): boolean {
+  return !rule.allowed.includes(P) && !foreignSpecifier(P, rule) && ownPackages.has(packageOf(P));
 }
 
 /** Spec 050 AC3: the restricted rows' ids (sorted). Throws `invalid-profile` on output it cannot parse. */

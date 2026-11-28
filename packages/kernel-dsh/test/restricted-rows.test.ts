@@ -65,6 +65,18 @@ describe('REQ-KER-011 插件行可加载的包（规格 050 AC3）', () => {
     expect(out).toEqual([...out].toSorted());
   });
 
+  it('REQ-KER-011 自有代码行的配置中带 name 键的普通字段不算分组子项；带 id、内核 / 路径 / 内置 / 计算的 name 或非自有包的行仍受限（规格 050 修订 2026-11-28）', () => {
+    const out = restricted();
+    // Shaped like a third-party plugin's field policy (`identifierPolicy: { name: pseudonym }`): own code, plain names.
+    expect(out).not.toContain('own-config-name');
+    for (const id of ['own-config-name-kernel', 'own-config-name-tree', 'own-config-name-path', 'own-config-name-builtin', 'own-config-name-js', 'own-config-name-num', 'own-config-id', 'allowed-config-name', 'other-config-name', 'nested']) expect(out, id).toContain(id);
+    // Not own (not fetched / not loadable): restricted again.
+    expect(restricted(new Set())).toContain('own-config-name');
+    // Without an install-tree list every name is foreign (fail closed).
+    const { kernelTreePackages: _drop, ...noTree } = rule;
+    expect(restricted(OWN, noTree)).toContain('own-config-name');
+  });
+
   it('REQ-KER-011 本组合声明但未安装或不含代码的包，以及内核安装树中的包名受限', () => {
     // `ownPackages` holds only fetched, statically loadable packages: a declared package missing from it is restricted.
     expect(restricted(new Set())).toEqual(expect.arrayContaining(['own-main', 'own-sub', 'own-root-config']));
@@ -113,6 +125,20 @@ describe('REQ-KER-011 插件行可加载的包（规格 050 AC3）', () => {
     expect(packageOf('@a/b/c/d')).toBe('@a/b');
     expect(packageOf('a/b')).toBe('a');
     expect(() => restrictedRows(sample('dump-restricted.txt'), rule, 'authoring', OWN)).toThrow();
+  });
+
+  it('REQ-KER-011 第三方插件形状：自有行配置含字段名策略 { name: pseudonym } 时（真实样本）不受限', () => {
+    // Synthetic plugin shaped like a published third-party DSH plugin's `cordis.patch.yml` insert (as `--dump-config` prints it).
+    const plugin = ['# == synthetic-anonymizer', '- id: synthetic-anonymizer', "  name: 'synthetic-anonymizer'", '  config:', "    baseURL: 'http://127.0.0.1:11434/v1'", '    maxRounds: 3', '    identifierPolicy:', '      name: pseudonym', '      phone: pseudonym', '    quasiPolicy:', '      date: shift', '    allowValues: []', ''].join('\n');
+    for (const [version, file] of [['0.2.2-rc.1', 'dump-personal-rc1.txt'], ['0.2.2-rc.2', 'dump-personal-rc2.txt']] as const) {
+      const prep = new DshAdapter({ version }).profilePreparation!;
+      const text = `${sample(file).trimEnd()}\n${plugin}`;
+      expect(prep.restrictedPluginRows!(text, 'personal', new Set(['synthetic-anonymizer'])), version).toEqual([]);
+      // Not fetched as an own package: restricted (fail closed).
+      expect(prep.restrictedPluginRows!(text, 'personal', new Set()), version).toEqual(['synthetic-anonymizer']);
+      // The same field naming a kernel package stays restricted.
+      expect(prep.restrictedPluginRows!(text.replace('name: pseudonym', "name: '@deepseek-ai/dsh-tool-bash'"), 'personal', new Set(['synthetic-anonymizer'])), version).toEqual(['synthetic-anonymizer']);
+    }
   });
 
   it('REQ-KER-011 不含插件的个人组合（真实样本）没有受限行', () => {

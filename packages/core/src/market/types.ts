@@ -6,7 +6,9 @@ export type VersionState = 'checking' | 'rejected' | 'needs-decision' | 'pending
 // decision, so a version rejected for them may be rechecked (its intake then asks for that decision).
 export const RETRYABLE_REJECT_CODES: readonly string[] = ['vulndb-unavailable', 'intake-timeout', 'intake-crash', 'reference-failed', 'intake-unavailable', 'sensitive-root',
   // The icon allowlist may widen between releases (2026-11-27: role / aria-*); a recheck reruns intake under the current rules.
-  'icon-unsafe'];
+  'icon-unsafe',
+  // Spec 050 revision 2026-11-28: plain `name` fields in an own-code row's config no longer count as group entries.
+  'kernel-package-row'];
 /** States whose archives form the `name@version` comparison set (AC6). */
 export const COMPARISON_STATES: readonly VersionState[] = ['pending-review', 'needs-decision', 'published', 'withdrawn', 'revoked'];
 
