@@ -6,6 +6,8 @@ import { docker } from './network-checks.ts';
 import { stackPaths, stackRunner } from './compose.ts';
 import { Bao, rootToken } from './openbao.ts';
 
+const unescape = (t: string) => t.replaceAll('\\"', '"');
+
 type Cookie = (base: string, env: Record<string, string>) => Promise<string>;
 type Events = (base: string, cookie: string, sessionId: string, until: (text: string) => boolean, timeoutMs: number) => Promise<string>;
 const turns = (t: string) => t.split('turn.end').length - 1;
@@ -32,7 +34,6 @@ export function lakeBusCheckFor(adminCookie: Cookie, readEvents: Events): Check 
         const s = (await created.json()) as { id: string };
         await fetch(`${base}/api/sessions/${s.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: call }) });
         // Tool results travel JSON-encoded inside the event data (quotes escaped): match on the unescaped text.
-        const unescape = (t: string) => t.replaceAll('\\"', '"');
         const text = unescape(await readEvents(base, cookie, s.id, (t) => until(unescape(t)) && turns(t) >= 1, 90000));
         await fetch(`${base}/api/sessions/${s.id}`, { method: 'DELETE', headers: { cookie } });
         return text;

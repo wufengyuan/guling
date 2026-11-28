@@ -98,7 +98,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge, MemoryService } from '@guling/core';
+  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge, MemoryService, EvaluationService, FeedbackService, ArtifactService, sessionTurnSource } from '@guling/core';
 import { CheckpointKeyring, mintModelTokenV3, mintModelTokenV4, type Sm2PublicKey, serviceTokenSignerFromPem, servicePublicPem, type ServiceTokenSigner, sealPackage, suiteFromEnv, verifiersFor, type CryptoSuite, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -154,6 +154,9 @@ import {
   PgApprovalOverviewStore,
   PgKnowledgeStore,
   PgMemoryStore,
+  PgEvaluationStore,
+  PgFeedbackStore,
+  PgArtifactStore,
   PgRowDisableRepository,
   PgMarketAdmission,
   PgSessionDataMounts,
@@ -172,6 +175,7 @@ import { DataPlaneRevealClient } from './handle-reveal.ts';
 import { HttpIntakeHosts, type IntakeHostEntry } from './intake-host.ts';
 import { marketApi } from './market.ts';
 import { HttpDataRunnerControl } from './data-runners.ts';
+import { sessionEvalPort } from './eval-runner.ts';
 
 export { CREDENTIAL_HEADER } from './context.ts';
 import { CREDENTIAL_HEADER } from './context.ts';
@@ -1527,6 +1531,18 @@ export function composeServices(
     modelChanged: async (tenantId, name) => executors?.modelChanged(tenantId, name).catch((error: unknown) => log({ level: 'alert', event: 'executor.route-change-failed', tenantId, error: String(error) })),
     spaceRouteChanged: async (tenantId, spaceId) => executors?.spaceRouteChanged(tenantId, spaceId).catch((error: unknown) => log({ level: 'alert', event: 'executor.route-change-failed', tenantId, error: String(error) })),
   });
+  // Spec 056 package D: evaluation runs as the initiator through the session service; feedback and artifacts read turns
+  // from the stored events (never trusting client content); evaluation sessions are hidden from session lists.
+  const turnSource = sessionTurnSource(sessions);
+  const evaluation = new EvaluationService({
+    store: new PgEvaluationStore(db), audit, tx, sessions: sessionEvalPort(sessions),
+    spaceOf: (t, s) => tenancyRepo.getSpace(t, s),
+    canEnterSpace: (p, s) => tenancy.assertCanEnterSpace(p, s).then(() => true, () => false),
+    log,
+  });
+  const feedback = new FeedbackService({ store: new PgFeedbackStore(db), turns: turnSource, audit, tx });
+  const artifacts = new ArtifactService({ store: new PgArtifactStore(db), turns: turnSource, audit, tx });
+  sessions.attachListFilter((t, m) => evaluation.hiddenSessions(t, m));
   const installsAdmin = new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx });
   // Spec 056 package A: the console's governance overview — read-only compositions of the services above; the profile
   // summary comes from Guling's own configuration (profileFor, space config, instruction texts, the adapter's base rows),
@@ -1591,6 +1607,9 @@ export function composeServices(
       // Spec 056 package B: the knowledge base (tenant RLS; audit failure refuses the write).
       knowledge: new knowledge.KnowledgeService({ store: new PgKnowledgeStore(db), audit, tx }),
       // Spec 056 package C: memory items (sensitive-content checks on write, confirm and render; audit failure refuses).
+      evaluation,
+      feedback,
+      artifacts,
       memory: new MemoryService({ store: memoryStore, audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       ...(pluginApps === undefined ? {} : { pluginApps }),
       kernelPermissions,

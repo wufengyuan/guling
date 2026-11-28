@@ -3,7 +3,7 @@
 // (the same queue and turn), the stored event stream (the reply), `cancel` on timeout and `close` afterwards. No new egress
 // path and no direct kernel or gateway access: everything goes through SessionService.
 import type { Principal, SessionService, StoredEvent } from '@guling/core';
-import { replyOfTurn, sessionTurnSource, type EvalSessionPort } from '../../../packages/core/src/evaluation/index.ts';
+import { replyOfTurn, sessionTurnSource, type EvalSessionPort } from '@guling/core';
 
 type Sessions = Pick<SessionService, 'create' | 'prompt' | 'cancel' | 'close' | 'get' | 'events'>;
 

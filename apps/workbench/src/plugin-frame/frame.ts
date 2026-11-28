@@ -488,6 +488,7 @@ function makeContext(): Record<string, unknown> {
     get: (name: string) => services[name],
     effect(fn: () => unknown): Disposer {
       const r = fn();
+      // oxlint-disable-next-line unicorn/consistent-function-scoping
       let d: Disposer = () => undefined;
       if (typeof r === 'function') d = r as Disposer;
       else if (r !== null && typeof r === 'object' && typeof (r as Iterator<unknown>).next === 'function') {
@@ -530,6 +531,7 @@ function activate(exports: unknown): void {
   }
   if (typeof plugin.apply === 'function') void (plugin.apply as (c: unknown, cfg: unknown) => unknown)(ctx, {});
   else if (typeof plugin === 'function') {
+    // oxlint-disable-next-line no-new -- a class-style DSH plugin registers itself in its constructor
     if (/^class\b/.test(Function.prototype.toString.call(plugin))) new (plugin as unknown as new (c: unknown, cfg: unknown) => unknown)(ctx, {});
     else void plugin(ctx, {});
   } else throw new Error('插件模块没有 apply');

@@ -23,7 +23,8 @@
       "warn",
       {
         "allow": [
-          "_meta"
+          "_meta",
+          "__ModuleLoader__"
         ]
       }
     ]

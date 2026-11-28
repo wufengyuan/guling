@@ -35,7 +35,9 @@ test('NFR-SEC-008 插件框架读不到古灵 Cookie、存储与页面，不能�
     out.xhr = await new Promise((resolve) => {
       const x = new XMLHttpRequest();
       x.open('GET', '/api/auth/me');
+      // oxlint-disable-next-line unicorn/prefer-add-event-listener -- probes the page-level XHR handlers a plugin would use
       x.onload = () => resolve(`loaded:${x.status}`);
+      // oxlint-disable-next-line unicorn/prefer-add-event-listener -- probes the page-level XHR handlers a plugin would use
       x.onerror = () => resolve('blocked');
       try {
         x.send();

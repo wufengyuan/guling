@@ -33,3 +33,5 @@ export { PgExecutorLedgerStore, PgExecutorSealStore, PgExecutorStore } from './e
 export { PgApprovalOverviewStore } from './console-governance.ts';
 export { PgKnowledgeStore } from './knowledge.ts';
 export { PgMemoryStore, type PgMemoryRecord } from './memory.ts';
+export { PgEvaluationStore, PgFeedbackStore } from './evaluation.ts';
+export { PgArtifactStore } from './artifacts.ts';

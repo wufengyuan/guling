@@ -2,7 +2,7 @@
 // "沉淀为产物" takes (session, turn, title, scope) only — the content comes from the session's stored events on the server.
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { DomainError } from '@guling/core';
-import type { ArtifactRecord, ArtifactScope, ArtifactService, ArtifactStatus, ArtifactSummary } from '../../../../packages/core/src/artifacts/index.ts';
+import type { ArtifactRecord, ArtifactScope, ArtifactService, ArtifactStatus, ArtifactSummary } from '@guling/core';
 import { requireCtx } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 

@@ -11,6 +11,8 @@ import { dataGateway } from '../api/data-gateway.ts';
 import { governanceApi } from '../api/governance.ts';
 import { kbApi } from '../api/knowledge.ts';
 import { memoryApi } from '../api/memory.ts';
+import { evaluationApi } from '../api/evaluation.ts';
+import { artifactsApi } from '../api/artifacts.ts';
 import { useManagedSpaces } from './governance/common.tsx';
 import { consoleHash, type ConsolePage } from './route.ts';
 
@@ -45,6 +47,14 @@ const STATUS: Record<OverviewCard['status'], ReactNode> = {
 const count = <T,>(label: string, enabled: boolean, queryKey: readonly unknown[], queryFn: () => Promise<T>, pick: (d: T) => number | string): OverviewCount => ({
   label, enabled, query: { queryKey, queryFn: queryFn as () => Promise<unknown>, retry: false }, pick: pick as (d: unknown) => number | string,
 });
+
+/** "—" when the space has no evaluation set or no finished run yet. */
+async function latestPassRate(spaceId: string): Promise<string> {
+  const set = (await evaluationApi.sets(spaceId))[0];
+  if (set === undefined) return '—';
+  const run = (await evaluationApi.runs(set.id)).filter((r) => r.status === 'completed' && r.total > 0).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+  return run === undefined ? '—' : `${Math.round((run.passed / run.total) * 100)}%`;
+}
 
 /**
  * The twelve cards. Modules 6, 8, 9 and 10 are delivered by other work packages of spec 056; their counts are added at
@@ -92,8 +102,15 @@ export function overviewCards(a: OverviewAccess, spaces: readonly { id: string; 
       n: 7, title: 'Agent 工厂', items: '自建 → 生成 preset', status: 'done', page: 'presets',
       counts: first.map((s) => count(`待审核 agent（${s.name}）`, true, ['preset-reviews', s.id], () => api.presetReviews(s.id), (d) => d.length)),
     },
-    { n: 8, title: '评测与反馈', items: '评测集 · 回归 · 点评', status: 'building', page: 'evaluation', counts: [] },
-    { n: 9, title: '产物中心', items: '沉淀 · 审核 · 发布', status: 'building', page: 'artifacts', counts: [] },
+    {
+      n: 8, title: '评测与反馈', items: '评测集 · 回归 · 点评', status: 'done', page: 'evaluation',
+      // Spec 056 package D: the latest finished run of the first evaluation set of the first managed space.
+      counts: first.map((s) => count(`最近通过率（${s.name}）`, true, ['overview', 'eval-pass-rate', s.id], () => latestPassRate(s.id), (d) => d)),
+    },
+    {
+      n: 9, title: '产物中心', items: '沉淀 · 审核 · 发布', status: 'done', page: 'artifacts',
+      counts: [count('待审核产物', managed, ['artifacts', 'review', 'pending'], () => artifactsApi.review({ status: 'pending' }), (d) => d.length)],
+    },
     {
       n: 10, title: '记忆管理', items: '四个范围 · 确认 · 删除', status: 'done', page: 'memory',
       // Spec 056 package C: candidates awaiting confirmation in the caller's scopes.

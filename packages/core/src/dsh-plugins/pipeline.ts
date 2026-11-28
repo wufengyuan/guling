@@ -190,6 +190,7 @@ export class PreparationPipeline {
           const tr = this.clock.now().getTime();
           // A host that does not know the instance (its container was recreated: data lived in its tmpfs) has nothing to
           // rebuild or quarantine — the instance starts from empty homes and workspace anyway.
+          // oxlint-disable-next-line unicorn/consistent-function-scoping
           const fresh = (e: unknown) => (e as PersonalHostError | undefined)?.reason === 'not-found';
           let hostFresh = false;
           await this.hosts.rebuild(i.hostId, i.instanceId).catch((e) => (fresh(e) ? void (hostFresh = true) : fail('rebuild', 'host-error', 'failed', e)));

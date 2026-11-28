@@ -40,7 +40,7 @@ const TRIAL_CODE_HINTS: Record<string, string> = {
 export function trialRejectedNotice(codes: readonly string[]): string {
   const shown = [...new Set(codes)].slice(0, 8);
   const lines = shown.map((c) => `- ${c}：${Object.hasOwn(TRIAL_CODE_HINTS, c) ? TRIAL_CODE_HINTS[c] : '见草稿面板中的说明'}`);
-  return `[古灵试用] 你请求试用的插件没有通过打包或入库扫描，没有加入试用集：\n${lines.join('\n')}\n请按上面的原因修改后，再次用 plugin_manager install_bundle 请求试用。`;
+  return `[古灵试用] 你请求试用的插件没有通过打包或入库扫描，没有加入试用集：\n${lines.join('\n')}\n请按上面的原因修改后，再次用插件管理工具安装该插件目录来请求试用。`;
 }
 
 export interface AuthoringPorts {

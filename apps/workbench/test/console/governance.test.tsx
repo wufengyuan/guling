@@ -65,6 +65,9 @@ describe('规格 056 包 A 控制台外壳与治理页', () => {
       'GET /api/admin/approvals': { status: 503, body: { code: 'governance-unavailable', message: '治理信息暂时读取失败' } },
       'GET /api/admin/runtime': { body: RUNTIME },
       'GET /api/admin/spaces/33333333-3333-4333-8333-333333333333/kb/documents': { body: [{ status: 'active' }, { status: 'retired' }] },
+      'GET /api/admin/spaces/33333333-3333-4333-8333-333333333333/eval-sets': { body: { sets: [{ id: '0f0e0d0c-0b0a-4908-8706-050403020199' }] } },
+      'GET /api/admin/eval-sets/0f0e0d0c-0b0a-4908-8706-050403020199/runs': { body: { runs: [{ status: 'completed', total: 4, passed: 3, startedAt: '2026-11-28T00:00:00Z' }, { status: 'completed', total: 4, passed: 1, startedAt: '2026-11-27T00:00:00Z' }] } },
+      'GET /api/admin/artifacts?status=pending': { status: 503, body: { code: 'x', message: '读取失败' } },
       'GET /api/admin/memory/summary': { body: { spaceCandidates: [{ spaceId: '33333333-3333-4333-8333-333333333333', count: 4 }], members: [] } },
     });
     renderWith(<ConsoleApp me={withRoles([], ownerSpaces) as never} />);
@@ -78,7 +81,8 @@ describe('规格 056 包 A 控制台外壳与治理页', () => {
     await waitFor(() => expect(within(screen.getByTestId('overview-card-5')).getByText('3')).toBeTruthy());
     expect(within(screen.getByTestId('overview-card-1')).getByText('1')).toBeTruthy();
     await waitFor(() => expect(within(screen.getByTestId('overview-card-6')).getByText('1')).toBeTruthy());
-    expect(within(screen.getByTestId('overview-card-8')).getByText('建设中', { selector: 'span.ant-typography' })).toBeTruthy();
+    await waitFor(() => expect(within(screen.getByTestId('overview-card-8')).getByText('75%')).toBeTruthy());
+    await waitFor(() => expect(within(screen.getByTestId('overview-card-9')).getByText('读取失败')).toBeTruthy());
     await waitFor(() => expect(within(screen.getByTestId('overview-card-10')).getByText('4')).toBeTruthy());
     // A space owner may not read members, data plugins or the review queue: "—" and no request.
     expect(within(screen.getByTestId('overview-card-3')).getByText('—')).toBeTruthy();

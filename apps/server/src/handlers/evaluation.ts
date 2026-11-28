@@ -2,7 +2,7 @@
 // services decide who may do what. Records are mapped field by field (no tenant id or stray field reaches a response).
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { DomainError } from '@guling/core';
-import type { EvalCase, EvalRunRecord, EvalSetRecord, EvaluationService, FeedbackService, FeedbackView, Rating } from '../../../../packages/core/src/evaluation/index.ts';
+import type { EvalCase, EvalRunRecord, EvalSetRecord, EvaluationService, FeedbackService, FeedbackView, Rating } from '@guling/core';
 import { requireCtx } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 

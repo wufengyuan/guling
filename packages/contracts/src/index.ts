@@ -22,5 +22,7 @@ export type { components as AgentSettingsComponents } from './generated/agent-se
 export type { components as ConsoleGovernanceComponents } from './generated/console-governance.ts';
 export type { components as KnowledgeComponents } from './generated/knowledge.ts';
 export type { components as MemoryComponents, operations as MemoryOperations } from './generated/memory.ts';
+export type { components as EvaluationComponents } from './generated/evaluation.ts';
+export type { components as ArtifactsComponents } from './generated/artifacts.ts';
 // Spec 045 design 2.7: the hand-written permission expectation table (not generated).
 export { MATRIX_ROLES, MATRIX_ROLE_LABELS, PERMISSION_MATRIX, type MatrixCell, type MatrixRole, type PermissionRow } from './permission-matrix.ts';

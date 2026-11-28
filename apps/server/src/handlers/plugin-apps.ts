@@ -7,12 +7,13 @@ import type { Handler } from '../openapi-routes.ts';
 /** `fetchPluginApp` body limit: 16 MiB as base64 plus the envelope (the edge allows the same). */
 export const PLUGIN_APP_FETCH_BODY_LIMIT = 23 * 1024 * 1024;
 
+const sid = (req: FastifyRequest) => (req.params as { sessionId: string }).sessionId;
+
 export function pluginAppHandlers(deps: ServerDeps): Record<string, Handler> {
   const svc = () => {
     if (deps.pluginApps === undefined) throw new DomainError('unavailable', '插件界面暂不可用，请稍后再试', { publicCode: 'plugin-app-unavailable' });
     return deps.pluginApps;
   };
-  const sid = (req: FastifyRequest) => (req.params as { sessionId: string }).sessionId;
   return {
     async listPluginApps(req: FastifyRequest, reply: FastifyReply) {
       if (deps.pluginApps === undefined) return reply.header('cache-control', 'no-store').send({ apps: [] });

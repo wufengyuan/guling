@@ -26,8 +26,9 @@ import { ReviewQueue } from './market/ReviewQueue.tsx';
 import { OverviewPage } from './OverviewPage.tsx';
 import { KnowledgePage } from './knowledge/KnowledgePage.tsx';
 import { MemoryPage } from './memory/MemoryPage.tsx';
+import { EvaluationPage } from './evaluation/EvaluationPage.tsx';
+import { ArtifactsPage } from './artifacts/ArtifactsPage.tsx';
 import { ApprovalsPage } from './governance/ApprovalsPage.tsx';
-import { UnderConstruction } from './governance/common.tsx';
 import { DataPolicyPage } from './governance/DataPolicyPage.tsx';
 import { PluginPermissionsPage } from './governance/PluginPermissionsPage.tsx';
 import { RuntimePage } from './governance/RuntimePage.tsx';
@@ -103,7 +104,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
       key: 'g-quality', label: 'Agent 与质量', children: [
         // Spec 036: review and retire agents (presets).
         ...(managed ? [{ key: 'presets' as const, label: 'Agent 审核' }] : []),
-        // Spec 056 package D: replaced at integration.
+        // Spec 056 package D: evaluation and feedback, the artifact center.
         ...(managed ? [{ key: 'evaluation' as const, label: '评测与反馈' }, { key: 'artifacts' as const, label: '产物中心' }] : []),
       ],
     },
@@ -178,8 +179,8 @@ export default function ConsoleApp({ me }: { me: Me }) {
         {p === 'runtime' ? <RuntimePage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'knowledge' ? <KnowledgePage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'memory' ? <MemoryPage tenantId={me.tenantId} isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
-        {p === 'evaluation' ? <UnderConstruction title="评测与反馈" /> : null}
-        {p === 'artifacts' ? <UnderConstruction title="产物中心" /> : null}
+        {p === 'evaluation' ? <EvaluationPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
+        {p === 'artifacts' ? <ArtifactsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'members' ? <MembersPage selfId={me.member.id} /> : null}
         {p === 'spaces' ? <SpacesPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'grants' ? <GrantsPage /> : null}

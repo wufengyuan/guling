@@ -1,6 +1,6 @@
 // Spec 056 package D: evaluation sets, runs and feedback (docs/04-api/openapi/evaluation.yaml). Types come from the
 // generated contract; imported by path until the contracts index exports them (integration step of spec 056).
-import type { components } from '../../../../packages/contracts/src/generated/evaluation.ts';
+import type { EvaluationComponents as components } from '@guling/contracts';
 import { request } from './client.ts';
 
 type S = components['schemas'];

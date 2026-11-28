@@ -28,6 +28,8 @@ export const L2_PLAINTEXT: readonly string[] = [
   'handle_disclosures.handle', 'handle_reveal_budget.handle',
   // Spec 056 (prototype, synthetic data only; envelope encryption before going live): the knowledge base's text (0057).
   'kb_versions.content', 'kb_chunks.text', 'kb_chunks.heading',
+  // Spec 056 package D (0059 / 0060): evaluation prompts and reply excerpts, feedback comments, artifact content.
+  'eval_cases.prompt', 'eval_results.reply_excerpt', 'message_feedback.comment', 'artifacts.content',
 ];
 
 /**
@@ -49,6 +51,13 @@ export const EXTERNAL_FREE_TEXT: readonly { column: string; detection?: string }
   { column: 'kb_documents.title', detection: 'sensitiveFindings（写入前，命中即拒绝）' },
   // Spec 056 package C: memory items enter possibly-egress context (AGENTS.md), checked at every step.
   { column: 'memory_items.content', detection: 'sensitiveFindings（写入、确认、渲染时）' },
+  // Spec 056 package D: administrator- or member-written names, rules, titles and review notes.
+  { column: 'eval_sets.name', detection: 'sensitiveFindings' },
+  { column: 'eval_cases.must_include', detection: 'sensitiveFindings' },
+  { column: 'eval_cases.must_not_include', detection: 'sensitiveFindings' },
+  { column: 'eval_cases.regex', detection: 'sensitiveFindings' },
+  { column: 'artifacts.title', detection: 'sensitiveFindings' },
+  { column: 'artifacts.review_note', detection: 'sensitiveFindings' },
 ];
 
 let db: ScratchDb;

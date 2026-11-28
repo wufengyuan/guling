@@ -86,6 +86,10 @@ export interface ServerDeps {
   knowledge?: import('@guling/core').knowledge.KnowledgeService;
   /** Spec 056 package C: memory items (absent → every memory route answers 503 `memory-unavailable`). */
   memory?: import('@guling/core').MemoryService;
+  /** Spec 056 package D: evaluation sets and runs, message feedback, the artifact center (absent → 503). */
+  evaluation?: import('@guling/core').EvaluationService;
+  feedback?: import('@guling/core').FeedbackService;
+  artifacts?: import('@guling/core').ArtifactService;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

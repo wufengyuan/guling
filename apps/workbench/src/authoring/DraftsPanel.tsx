@@ -38,6 +38,22 @@ export function primaryDrafts<T extends { path: string; state: string }>(drafts:
   return { rows, hidden: drafts.length - rows.length };
 }
 
+// "导出插件包": the stored npm package, unchanged (installable in DSH with 插件 › 添加插件 or `dsh plugin add <file>`).
+const exportDraft = async (d: Draft) => {
+  try {
+    void message.success(`已导出 ${await authoring.exportDraftPackage(d.id)}`);
+  } catch (e) {
+    fail(e);
+  }
+};
+const exportSubmission = async (versionId: string) => {
+  try {
+    void message.success(`已导出 ${await authoring.exportSubmissionPackage(versionId)}`);
+  } catch (e) {
+    fail(e);
+  }
+};
+
 export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggestedPath, fork }: { sessionId: string; spaceId: string; updates?: ReadonlyMap<string, { state: string; codes?: string[]; seq: number }>; closedReason?: string; suggestedPath?: string; fork?: ForkInfo }) {
   const qc = useQueryClient();
   // Refetch whenever a draft event arrives (the latest event seq is part of the key).
@@ -69,21 +85,6 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
     try {
       await authoring.discardDraft(d.id);
       refresh();
-    } catch (e) {
-      fail(e);
-    }
-  };
-  // "导出插件包": the stored npm package, unchanged (installable in DSH with 插件 › 添加插件 or `dsh plugin add <file>`).
-  const exportDraft = async (d: Draft) => {
-    try {
-      void message.success(`已导出 ${await authoring.exportDraftPackage(d.id)}`);
-    } catch (e) {
-      fail(e);
-    }
-  };
-  const exportSubmission = async (versionId: string) => {
-    try {
-      void message.success(`已导出 ${await authoring.exportSubmissionPackage(versionId)}`);
     } catch (e) {
       fail(e);
     }

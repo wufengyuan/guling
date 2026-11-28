@@ -37,6 +37,7 @@ describe('导出插件包（根包原样切出）', () => {
 
   it('REQ-PLG-005 归档杂凑、根包缺失、越界或完整性不符时拒绝（package-unavailable）', () => {
     const f = fixture();
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const refuse = (fn: () => unknown) => expect(fn).toThrowError(expect.objectContaining({ publicCode: 'package-unavailable' }));
     refuse(() => rootPackageOf(f.archive, 'f'.repeat(64), f.packages, '@synthetic/bmi-calc', '0.1.0'));
     refuse(() => rootPackageOf(f.archive, f.sha, f.packages, '@synthetic/other', '0.1.0'));
@@ -46,6 +47,7 @@ describe('导出插件包（根包原样切出）', () => {
     refuse(() => packFileName('bad"name', '1.0.0'));
   });
 
+  // oxlint-disable-next-line unicorn/consistent-function-scoping
   function service(o: { auditFails?: boolean; state?: 'ready' | 'submitted' | 'rejected'; owner?: string; noBytes?: boolean } = {}) {
     const f = fixture();
     const audits: AuditEvent[] = [];

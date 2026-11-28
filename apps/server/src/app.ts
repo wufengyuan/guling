@@ -24,6 +24,8 @@ import { agentSettingsHandlers } from './handlers/agent-settings.ts';
 import { consoleGovernanceHandlers } from './handlers/console-governance.ts';
 import { KB_ROUTE_EXTRAS, knowledgeHandlers } from './handlers/knowledge.ts';
 import { memoryHandlers } from './handlers/memory.ts';
+import { evaluationHandlers } from './handlers/evaluation.ts';
+import { artifactHandlers } from './handlers/artifacts.ts';
 import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 
@@ -163,6 +165,9 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(app, loadOpenApi('knowledge'), knowledgeHandlers(deps), authenticate, KB_ROUTE_EXTRAS);
   // Spec 056 package C: memory items (their own document, same authentication and error conventions).
   registerOpenApi(app, loadOpenApi('memory'), memoryHandlers(deps), authenticate);
+  // Spec 056 package D: evaluation and feedback, the artifact center (their own documents).
+  registerOpenApi(app, loadOpenApi('evaluation'), evaluationHandlers(deps), authenticate);
+  registerOpenApi(app, loadOpenApi('artifacts'), artifactHandlers(deps), authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

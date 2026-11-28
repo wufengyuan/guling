@@ -38,6 +38,7 @@ import { join, resolve } from 'node:path';
 import { archiveBytes, packDir, packFromRegistry, parseSpec, type RegistryRecord } from '../../plugin-archive/src/index.ts';
 import { cleanSmokeLeftovers, SMOKE_SPACE } from './smoke-cleanup.ts';
 import { seedMemoryDemo } from './demo-seed-memory.ts';
+import { seedQualityDemo } from './demo-seed-quality.ts';
 
 const SPACE = '演示内科';
 /** Sample plugins for the platform market (synthetic fixtures). */
@@ -359,9 +360,12 @@ async function main(): Promise<void> {
   log(`合成数据插件已安装、凭据已写入并绑定、工具已确认（${SPACE}）`);
 
   // The doctor's own plugin.
-  const doc = caller(base, await loginCookie(base, tenantCode, 'doctor', doctor.password));
+  const doctorCookie = await loginCookie(base, tenantCode, 'doctor', doctor.password);
+  const doc = caller(base, doctorCookie);
   // Spec 056 package C: two synthetic memory candidates and a confirmed space memory (never fatal).
   await seedMemoryDemo(admin, doc, spaceId, log).catch((e: unknown) => log(`演示记忆未就绪：${(e as Error).message}`));
+  // Spec 056 package D: a synthetic evaluation set with a run, a doctor's feedback and an artifact awaiting review (never fatal).
+  await seedQualityDemo({ base, adminCookie, doctorCookie }, log).catch((e: unknown) => log(`评测与产物演示未就绪：${(e as Error).message}`));
   const mine = published[DOCTOR_PLUGIN];
   if (mine !== undefined) {
     const installs = JSON.stringify(await (await doc('GET', '/api/market/installs')).json());

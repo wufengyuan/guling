@@ -144,6 +144,14 @@ export function InstallDialog({ entry, mine, spaceId, open, onClose }: { entry: 
   );
 }
 
+const exportVersion = async (versionId: string) => {
+  try {
+    void message.success(`已导出 ${await authoring.exportSubmissionPackage(versionId)}`);
+  } catch (err) {
+    fail(err);
+  }
+};
+
 export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData = false, canOpen, onOpen, onModify }: {
   source: 'platform' | 'tenant';
   entryId: string;
@@ -163,13 +171,6 @@ export function PluginDetail({ source, entryId, spaceId, onBack, canInstallData 
   // "导出插件包": only the caller's own authored versions (the server checks again; others get 404).
   const subs = useQuery({ queryKey: ['authoring-submissions'], queryFn: authoring.submissions, enabled: source === 'tenant' });
   const ownVersions = new Set((subs.data?.submissions ?? []).flatMap((x) => (x.versionId ? [x.versionId] : [])));
-  const exportVersion = async (versionId: string) => {
-    try {
-      void message.success(`已导出 ${await authoring.exportSubmissionPackage(versionId)}`);
-    } catch (err) {
-      fail(err);
-    }
-  };
   const [installing, setInstalling] = useState(false);
   const confirm = useConfirmWithImpact();
   const refresh = () => {

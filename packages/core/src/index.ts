@@ -288,3 +288,6 @@ export * as knowledge from './knowledge/index.ts';
 // Spec 056 package C: memory items (tenant / space / member) and their rendering into AGENTS.md.
 export { MemoryService, checkMemoryContent, MAX_CANDIDATES_PER_SCOPE, type MemoryDeps, type MemoryRecord, type NewMemoryRecord, type MemoryStore, type MemoryItemView, type MemorySummaryView, type MemorySummaryCounts, type MemoryStatus, type MemorySource } from './memory/memory.ts';
 export { MEMORY_HEADING, MAX_MEMORY_CHARS, MAX_CONFIRMED_PER_SCOPE, MAX_MEMORY_SECTION_BYTES, renderMemorySection, appendMemorySection, checkedMemorySection, memoryContentProblem, type MemoryReader, type MemoryScope } from './memory/render.ts';
+// Spec 056 package D: evaluation sets, runs and feedback; the artifact center.
+export * from './evaluation/index.ts';
+export * from './artifacts/index.ts';

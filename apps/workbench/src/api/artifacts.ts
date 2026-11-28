@@ -1,7 +1,7 @@
 // Spec 056 package D: the artifact center (docs/04-api/openapi/artifacts.yaml). "沉淀为产物" sends the session, the turn,
 // a title and the scope only — the server takes the content from the session's events. Types come from the generated
 // contract; imported by path until the contracts index exports them (integration step of spec 056).
-import type { components } from '../../../../packages/contracts/src/generated/artifacts.ts';
+import type { ArtifactsComponents as components } from '@guling/contracts';
 import { request } from './client.ts';
 
 type S = components['schemas'];

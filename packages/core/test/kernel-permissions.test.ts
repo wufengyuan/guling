@@ -170,6 +170,7 @@ describe('规格 043 AC6 创作实例中的 plugin_manager（core）', () => {
   });
 
   it('REQ-APR-005 创作实例的只读列表请求：自动允许并审计；审计失败即拒绝', async () => {
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
     const lparse = (i: unknown) => ((i as { action?: string }).action === 'list_plugins' ? { kind: 'read-only' as const } : parse(i));
     const ltools = { pluginManager: ['plugin_manager'], parseInstallTarget: lparse };
     const list = req({ toolName: 'plugin_manager', input: { action: 'list_plugins' } });
