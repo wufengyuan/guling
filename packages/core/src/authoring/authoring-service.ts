@@ -76,6 +76,8 @@ export interface AuthoringPorts {
   authoringInstance(tenantId: string, memberId: string, spaceId: string): Promise<string | undefined>;
   /** Whether a profile preparation of the instance is in progress. */
   preparing(instanceId: string): boolean;
+  /** Archive hashes of the running authoring instance's current generation (undefined: not running); a trial in it is effective. */
+  currentArchives?(tenantId: string, instanceId: string): Promise<string[] | undefined>;
   /** Live and retained authoring instances whose member is no longer an active member of the instance's space. */
   orphanedInstances?(): Promise<{ tenantId: string; instanceId: string; memberId: string; reason: 'member-removed' | 'tenant-offboarded' }[]>;
   /** A tenant's authoring instances (live or retaining data), optionally of one member and / or space. */
@@ -522,14 +524,13 @@ export class AuthoringService {
     const s = await this.ownSession(p, sessionId);
     const rows = await this.drafts.trialRows(p.tenantId, p.memberId, s.instanceId);
     const drafts = await this.drafts.listForInstance(p.tenantId, p.memberId, s.instanceId);
-    return {
-      trials: rows.map((r) => {
-        const versionId = r.platformVersionId ?? r.versionId;
-        return { id: r.id, origin: r.origin, ...(r.draftId === null ? {} : { draftId: r.draftId }), ...(versionId === null || versionId === undefined ? {} : { versionId }), ...(r.origin === 'review' ? { reviewSource: reviewSourceOf(r) } : {}), rootName: r.rootName, sha256: r.sha256, effective: false };
-      }),
-      drafts,
-      pendingRestart: rows.length > 0,
-    };
+    // A trial is effective once the running instance's current generation holds its archive (unknown: not effective).
+    const current = new Set((await this.ports.currentArchives?.(p.tenantId, s.instanceId).catch(() => undefined)) ?? []);
+    const trials = rows.map((r) => {
+      const versionId = r.platformVersionId ?? r.versionId;
+      return { id: r.id, origin: r.origin, ...(r.draftId === null ? {} : { draftId: r.draftId }), ...(versionId === null || versionId === undefined ? {} : { versionId }), ...(r.origin === 'review' ? { reviewSource: reviewSourceOf(r) } : {}), rootName: r.rootName, sha256: r.sha256, effective: current.has(r.sha256) };
+    });
+    return { trials, drafts, pendingRestart: trials.some((t) => !t.effective) };
   }
 
   async draft(p: Principal, draftId: string): Promise<DraftView> {

@@ -1317,6 +1317,10 @@ export function composeServices(
       },
       authoringInstance: (tenantId, memberId, spaceId) => sessions.authoringInstanceOf(tenantId, memberId, spaceId),
       preparing: (instanceId) => pool.preparationOf(instanceId) !== undefined,
+      currentArchives: async (tenantId, instanceId) => {
+        if (preparationStore === undefined || !pool.personalLive(tenantId).some((r) => r.id === instanceId)) return undefined;
+        return (await preparationStore.latestOk(tenantId, instanceId))?.plugins.map((x) => x.sha256);
+      },
       reset: (tenantId, memberId, spaceId, instanceId) => sessions.resetAuthoring(tenantId, memberId, spaceId, instanceId),
       instanceSpace: (tenantId, instanceId) => pool.personalLive(tenantId).find((r) => r.id === instanceId)?.personal?.spaceId,
       // Security review L8: the queries live in the repository (PgPersonalStore).

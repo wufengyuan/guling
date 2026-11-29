@@ -89,7 +89,7 @@ class MemDrafts implements DraftStore {
   }
 }
 
-function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']; auditFails?: () => boolean; packsPerHour?: number; owner?: string; preparing?: boolean; hmac?: typeof fakeTenantHmac } = {}) {
+function setup(o: { currentArchives?: AuthoringPorts['currentArchives']; pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']; auditFails?: () => boolean; packsPerHour?: number; owner?: string; preparing?: boolean; hmac?: typeof fakeTenantHmac } = {}) {
   const drafts = new MemDrafts();
   const audits: AuditEvent[] = [];
   const events: { type: string; payload: Record<string, unknown> }[] = [];
@@ -117,6 +117,7 @@ function setup(o: { pack?: AuthoringPorts['pack']; scan?: AuthoringPorts['scan']
     preparing: () => o.preparing === true,
     reset: async (_t, _m, _s, i) => void resets.push(i),
     notifyAgent: async (_t, sid, text) => void notices.push({ sid, text }),
+    ...(o.currentArchives === undefined ? {} : { currentArchives: o.currentArchives }),
   };
   const svc = new AuthoringService({ hmac: o.hmac ?? fakeTenantHmac,
     ports,
@@ -154,6 +155,21 @@ describe('规格 043 AC8 / AC9 创作服务（core）', () => {
     expect(s.svc.buffer.size()).toBe(0);
     // trial request id from the permission card must match the path
     await expect(s.svc.requestTrial(P, S, { path: 'other', requestId: 'r-1' })).rejects.toMatchObject({ publicCode: 'trial-request-invalid' });
+  });
+
+  it('规格 053：试用集的"已生效"按创作实例当前代的归档判定（自测 2026-11-29：一直显示"重启后可用"，加载状态从不显示）', async () => {
+    let current: string[] | undefined;
+    const s = setup({ currentArchives: async (_t, i) => (i === 'pa-1' ? current : undefined) });
+    await s.svc.requestTrial(P, S, { path: 'draft' });
+    await s.settle();
+    const sha = s.drafts.trialsRows[0]!.sha256;
+    // not running / not rebuilt yet: pending
+    expect(await s.svc.trials(P, S)).toMatchObject({ trials: [{ sha256: sha, effective: false }], pendingRestart: true });
+    current = ['f'.repeat(64)];
+    expect(await s.svc.trials(P, S)).toMatchObject({ trials: [{ effective: false }], pendingRestart: true });
+    // the instance's current generation holds the trial archive: effective, nothing pending
+    current = ['f'.repeat(64), sha];
+    expect(await s.svc.trials(P, S)).toMatchObject({ trials: [{ sha256: sha, effective: true }], pendingRestart: false });
   });
 
   it('NFR-SEC-010 被拒草稿只留原因码、占位发现与杂凑，不留字节', async () => {
