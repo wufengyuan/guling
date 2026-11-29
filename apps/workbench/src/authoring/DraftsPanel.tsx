@@ -2,7 +2,7 @@
 // "立即重启"), the drafts (path, root package, hash prefix, state, reasons and locations, remove), the residue note and
 // "重置创作实例" (confirmed twice), "提交到市场" and "我的提交". Nothing here shows file contents or hit text.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Empty, Input, List, Modal, Popconfirm, Space, Tag, message } from 'antd';
+import { Alert, Button, Empty, Input, List, Modal, Popconfirm, Select, Space, Tag, message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { authoring, type Draft } from '../api/authoring.ts';
 import { ApiError } from '../api/client.ts';
@@ -52,6 +52,24 @@ export function draftLoadCheck(d: { id: string; rootName?: string | null }, tria
   return { kind: status?.phase === 'active' ? 'active' : 'unverified' };
 }
 
+/**
+ * 2026-11-29: what the member typed in "试用该目录", as a workspace-relative path. Members rarely know the path from the
+ * workspace root, so a leading `./`, trailing slashes and backslashes are dropped, and a directory name, package name or
+ * absolute path naming exactly one of the workspace's plugin directories becomes that directory. Anything else is sent as
+ * typed (the server validates it).
+ */
+export function resolveTrialPath(input: string, dirs: readonly { path: string; name: string }[]): string {
+  const p = input.trim().replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  if (p === '' || dirs.some((d) => d.path === p)) return p;
+  // A package name first, then the directory's trailing segments; only a unique match is taken.
+  for (const match of [(d: { path: string; name: string }) => d.name === p, (d: { path: string; name: string }) => d.path.endsWith(`/${p}`) || (p.startsWith('/') && p.endsWith(`/${d.path}`))]) {
+    const hits = dirs.filter(match);
+    if (hits.length === 1) return hits[0]!.path;
+    if (hits.length > 1) return p;
+  }
+  return p;
+}
+
 // "导出插件包": the stored npm package, unchanged (installable in DSH with 插件 › 添加插件 or `dsh plugin add <file>`).
 const exportDraft = async (d: Draft) => {
   try {
@@ -75,6 +93,9 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
   const set = useQuery({ queryKey: ['authoring-trials', sessionId, latest], queryFn: () => authoring.trials(sessionId), refetchInterval: (q) => ((q.state.data?.trials ?? []).some((t) => !t.effective) ? 4000 : false) });
   const subs = useQuery({ queryKey: ['authoring-submissions', latest], queryFn: authoring.submissions, refetchInterval: (q) => ((q.state.data?.submissions ?? []).some((x) => x.state === 'packing' || x.state === 'scanning' || x.state === 'checking') ? 5000 : false) });
   const instances = useQuery({ queryKey: ['my-instances'], queryFn: market.myInstances });
+  // The workspace's candidate plugin directories (read-only index in the workspace sandbox), offered as a picker.
+  const dirs = useQuery({ queryKey: ['authoring-dirs', sessionId], queryFn: () => authoring.pluginDirs(sessionId), retry: false });
+  const dirList = dirs.data?.dirs ?? [];
   // The authoring instance's own plugin list (DSH load phase and startup diagnostic of the trials).
   const load = usePluginLoadStatus(sessionId);
   const loadOf = (name: string | undefined | null) => (name ? load.data?.plugins.find((x) => x.packageName === name) : undefined);
@@ -90,7 +111,7 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
   const refresh = () => void qc.invalidateQueries({ queryKey: ['authoring-trials', sessionId] });
   const tryPath = async () => {
     try {
-      await authoring.requestTrial(sessionId, { path: path.trim() });
+      await authoring.requestTrial(sessionId, { path: resolveTrialPath(path, dirList) });
       setPath('');
       void message.success(T.trialStarted);
       refresh();
@@ -198,9 +219,21 @@ export function DraftsPanel({ sessionId, spaceId, updates, closedReason, suggest
           </Button>
         ) : null}
       </div>
+      {dirList.length > 0 ? (
+        <Select
+          aria-label={T.pickDir}
+          placeholder={T.pickDir}
+          data-testid="trial-dir-picker"
+          value={dirList.some((d) => d.path === path) ? path : null}
+          onChange={(v: string) => setPath(v)}
+          virtual={false}
+          style={{ width: '100%', marginTop: 8 }}
+          options={dirList.map((d) => ({ value: d.path, label: `${d.path}（${d.name}@${d.version}）` }))}
+        />
+      ) : null}
       <Space.Compact style={{ width: '100%', marginTop: 8 }}>
         <Input aria-label={T.pathPlaceholder} placeholder={T.pathPlaceholder} value={path} maxLength={512} onChange={(e) => setPath(e.target.value)} />
-        <Button disabled={path.trim() === ''} onClick={() => void tryPath()}>
+        <Button data-testid="try-path" disabled={path.trim() === ''} onClick={() => void tryPath()}>
           {T.tryPath}
         </Button>
       </Space.Compact>

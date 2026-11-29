@@ -3,7 +3,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tgzFileName } from '../../src/api/authoring.ts';
-import { DraftsPanel, draftLoadCheck } from '../../src/authoring/DraftsPanel.tsx';
+import { DraftsPanel, draftLoadCheck, resolveTrialPath } from '../../src/authoring/DraftsPanel.tsx';
 import { mockApi, renderWith, SPACE } from '../helpers.tsx';
 import { instance } from '../wb-fixtures.ts';
 import { DRAFT, DRAFT2, SESSION, trialSet } from './fixtures.ts';
@@ -121,4 +121,32 @@ describe('规格 043 工作台：草稿面板', () => {
     renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} closedReason="review-item-invalid" />);
     expect((await screen.findByTestId('platform-review-left')).textContent).toContain('请重置工作区');
   });
+
+  it('REQ-PLG-005 试用路径：目录名、包名、./ 前缀与绝对路径解析为工作区中唯一匹配的插件目录', () => {
+    const dirs = [{ path: 'projects/bmi-calc', name: '@synthetic/bmi-calc' }, { path: 'projects/echo', name: 'echo' }, { path: 'old/echo', name: 'echo-old' }];
+    expect(resolveTrialPath(' bmi-calc/ ', dirs)).toBe('projects/bmi-calc');
+    expect(resolveTrialPath('./projects/bmi-calc', dirs)).toBe('projects/bmi-calc');
+    expect(resolveTrialPath('@synthetic/bmi-calc', dirs)).toBe('projects/bmi-calc');
+    expect(resolveTrialPath('/ws/projects/bmi-calc', dirs)).toBe('projects/bmi-calc');
+    expect(resolveTrialPath('projects\\bmi-calc', dirs)).toBe('projects/bmi-calc');
+    // ambiguous or unknown: sent as typed (the server validates)
+    expect(resolveTrialPath('echo', dirs)).toBe('projects/echo');
+    expect(resolveTrialPath('elsewhere/x', dirs)).toBe('elsewhere/x');
+    expect(resolveTrialPath('x', [{ path: 'a/x', name: 'p1' }, { path: 'b/x', name: 'p2' }])).toBe('x');
+  });
+
+  it('REQ-PLG-005 试用路径：从工作区插件目录中选择后试用', async () => {
+    const calls = mockApi({
+      ...routes,
+      [`GET /api/authoring/sessions/${SESSION}/plugin-dirs`]: { body: { dirs: [{ path: 'projects/bmi-calc', name: '@synthetic/bmi-calc', version: '0.1.0' }], partial: false } },
+      [`POST /api/authoring/sessions/${SESSION}/trials`]: { status: 202, body: {} },
+    });
+    renderWith(<DraftsPanel sessionId={SESSION} spaceId={SPACE} />);
+    await screen.findByTestId('trial-dir-picker');
+    await userEvent.click(screen.getByRole('combobox', { name: '从工作区的插件目录中选择' }));
+    await userEvent.click(await screen.findByText('projects/bmi-calc（@synthetic/bmi-calc@0.1.0）'));
+    await userEvent.click(screen.getByTestId('try-path'));
+    await vi.waitFor(() => expect(calls.find((c) => c.key === `POST /api/authoring/sessions/${SESSION}/trials`)?.body).toEqual({ path: 'projects/bmi-calc' }));
+  });
 });
+
