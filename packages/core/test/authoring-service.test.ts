@@ -231,6 +231,7 @@ describe('规格 043 AC8 / AC9 创作服务（core）', () => {
     expect(t).toContain('icon-unsafe：图标不合规');
     expect(t).toContain('不能用 text');
     expect(t.match(/icon-unsafe/g)).toHaveLength(1);
+    expect(trialRejectedNotice(['icon-sensitive'])).toContain('icon-sensitive：图标中的文字或属性值');
     expect(trialRejectedNotice(['x-unknown'])).toContain('x-unknown：见草稿面板中的说明');
     expect(trialRejectedNotice(['constructor'])).toContain('constructor：见草稿面板中的说明');
   });

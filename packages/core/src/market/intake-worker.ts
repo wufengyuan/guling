@@ -45,6 +45,8 @@ interface HostState {
 }
 
 class Discarded extends Error {}
+/** `verify` failures of a draft's report that name an author-fixable display text. */
+const DRAFT_REPORT_CODES: Record<string, string> = { 'icon text': 'icon-sensitive', 'readme text': 'readme-sensitive', 'skill text': 'skill-text-sensitive' };
 const bad = (why: string): never => {
   throw new ReportInvalid(why);
 };
@@ -289,7 +291,9 @@ export class MarketIntakeWorker {
         this.verify(report, { sha256, bytes: archive.length } as ClaimedVersion, archive);
         return report;
       } catch (error) {
-        if (error instanceof ReportInvalid) throw new IntakeHostError('intake-report-invalid');
+        // A display text the author can fix gets its own code (the agent and the drafts panel say which part); any other
+        // failure of the report stays intake-report-invalid.
+        if (error instanceof ReportInvalid) throw new IntakeHostError(DRAFT_REPORT_CODES[error.message] ?? 'intake-report-invalid');
         throw error;
       }
     } finally {
@@ -314,10 +318,12 @@ export class MarketIntakeWorker {
       if (p.offset < 0 || p.length <= 0 || p.offset + p.length > archive.length) bad('package slice');
       if (integrityOf(archive.subarray(p.offset, p.offset + p.length)) !== p.integrity) bad('package integrity');
     }
-    if (report.display.readme !== null && (!validateSanitizedMarkdown(report.display.readme) || this.sensitive(report.display.readme))) bad('readme');
+    if (report.display.readme !== null && !validateSanitizedMarkdown(report.display.readme)) bad('readme');
+    if (report.display.readme !== null && this.sensitive(report.display.readme)) bad('readme text');
     if (report.display.icon !== null) {
       const icon = Buffer.from(report.display.icon.base64, 'base64');
-      if (icon.length > ICON_MAX_BYTES || (report.display.icon.type === 'svg' ? checkSvg(icon.toString('utf8')).length > 0 || this.sensitive(svgScanText(icon.toString('utf8'))) : checkPng(icon).length > 0)) bad('icon');
+      if (icon.length > ICON_MAX_BYTES || (report.display.icon.type === 'svg' ? checkSvg(icon.toString('utf8')).length > 0 : checkPng(icon).length > 0)) bad('icon');
+      if (report.display.icon.type === 'svg' && this.sensitive(svgScanText(icon.toString('utf8')))) bad('icon text');
     }
     for (const s of report.classification.skills) if (this.sensitive(s.name) || this.sensitive(s.description)) bad('skill text');
     for (const h of report.hints) if (h.detail !== undefined && this.sensitive(h.detail)) bad('hint text');

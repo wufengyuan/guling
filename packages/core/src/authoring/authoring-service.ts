@@ -33,6 +33,9 @@ export interface AuthoringSessionRef {
 const TRIAL_CODE_HINTS: Record<string, string> = {
   'icon-unsafe': '图标不合规：SVG 只允许 svg、g、path、rect、circle、ellipse、line、polyline、polygon、title、desc、defs、linearGradient、radialGradient、stop 元素（不能用 text、image、style、script），属性中不能有 url()（#引用除外）、data:、javascript: 与字符引用；PNG 只能含 IHDR、PLTE、IDAT、IEND、tRNS 块，边长 ≤ 1024',
   'sensitive-root': '包名、版本或文件中命中了敏感数据规则（例如手机号、身份证号）：请只用合成示例数据',
+  'icon-sensitive': '图标中的文字或属性值（title、desc、id、aria-label 等）像手机号、身份证号等标识：去掉这些文字或换成不含数字串的名称',
+  'readme-sensitive': 'README 中有像手机号、身份证号等标识的内容：只用合成示例，不要写连续的数字串',
+  'skill-text-sensitive': 'skill 的名称或描述中有像手机号、身份证号等标识的内容：请改写',
   'pack-dependency-unavailable': '依赖不在内部包源中：请去掉该依赖，或只用内部包源已有的包',
   'pack-forbidden-file': '目录中有不允许打包的文件（例如 .csv 等数据文件）',
   'pack-failed': '打包失败：请检查 package.json（name、version、files、exports）是否完整',
