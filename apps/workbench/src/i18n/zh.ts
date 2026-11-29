@@ -155,7 +155,7 @@ export const zh = {
     loadUnverified: '尚未在创作实例中验证加载',
     exportLoadFailed: '这个草稿在创作实例的 DSH 中加载失败，导出的包在 DSH 中同样无法使用。建议先让 Agent 按诊断修改并重新试用。仍要导出吗？',
     exportAnyway: '仍然导出',
-    pathPlaceholder: '插件目录：可填目录名、包名或相对路径，如 my-plugin',
+    pathPlaceholder: '工作区中的插件目录（可填目录名、包名或相对路径，如 my-plugin）',
     pickDir: '从工作区的插件目录中选择',
     tryPath: '试用该目录',
     residue: '移除或替换草稿不会清理它在创作实例中留下的内容。重置创作实例清理内核目录与 HOME，但不清理工作区（/ws）；如需清理工作区，请重置工作区。',
