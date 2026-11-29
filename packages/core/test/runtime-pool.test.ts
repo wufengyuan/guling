@@ -961,6 +961,13 @@ describe('REQ-SES-010 个人实例（规格 039）', () => {
     await expect(pool.acquirePersonal(req())).resolves.toMatchObject({ started: true });
   });
 
+  it('REQ-SES-010 空间路由对账不排空个人实例（按成员路由，空间配置变化以待应用组合生效）', async () => {
+    const { pool, store } = personalSetup();
+    const mine = await pool.acquirePersonal(req());
+    await pool.reconcileRoutes(T1, new Set());
+    expect(store.rows.get(mine.instanceId)!.status).toBe('ready');
+  });
+
   it('REQ-SES-010 存量共享实例会话运行到关闭后排空', async () => {
     const { pool, store } = personalSetup();
     const shared = await pool.acquire(T1, '1.0.0', profile);

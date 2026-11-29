@@ -1861,7 +1861,10 @@ export class RuntimePool {
   async reconcileRoutes(tenantId: string, liveRouteKeys: ReadonlySet<string>): Promise<void> {
     for (const l of Array.from(this.live.values())) {
       // Trial instances are keyed by draft routes and the pool, not by a space profile: they stop when idle instead.
-      if (l.record.tenantId === tenantId && l.record.status === 'ready' && l.record.trial !== true && l.record.instanceClass !== 'executor' && !liveRouteKeys.has(l.record.routeKey)) await this.drain(tenantId, l.record.id);
+      // Personal and authoring instances are keyed by member (never a space route key): a space change reaches them as a
+      // pending composition applied when idle (design 2.1); draining them would keep stale ones serving new sessions.
+      const memberKeyed = l.record.instanceClass === 'personal' || l.record.instanceClass === 'authoring';
+      if (l.record.tenantId === tenantId && l.record.status === 'ready' && l.record.trial !== true && l.record.instanceClass !== 'executor' && !memberKeyed && !liveRouteKeys.has(l.record.routeKey)) await this.drain(tenantId, l.record.id);
     }
   }
 
