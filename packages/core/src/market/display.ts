@@ -66,6 +66,23 @@ export function checkSvg(text: string): string[] {
   return [...new Set(problems)];
 }
 
+// Geometry attributes hold only numbers and path commands; identifier rules that join digits separated by spaces or dots
+// read coordinates such as "A18 18 0 0 1 50 42" as a mobile number. Every other value and all text content is scanned.
+const SVG_GEOMETRY = new Set(['viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points', 'stroke-width', 'stroke-dasharray', 'opacity', 'fill-opacity', 'stroke-opacity', 'transform', 'offset', 'stop-opacity']);
+
+/** The text of an SVG icon to scan for identifiers: text content and non-geometry attribute values, one per line. */
+export function svgScanText(text: string): string {
+  const parts: string[] = [];
+  const body = text.replace(/<!--[\s\S]*?-->/g, '');
+  for (const m of body.matchAll(/<\/?\s*[A-Za-z][\w:.-]*([^>]*)>/g)) {
+    for (const a of m[1]!.matchAll(/([^\s=/]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) {
+      if (!SVG_GEOMETRY.has(a[1]!.toLowerCase())) parts.push(a[3] ?? a[4] ?? '');
+    }
+  }
+  parts.push(body.replace(/<\/?\s*[A-Za-z][\w:.-]*[^>]*>/g, '\n'));
+  return parts.join('\n');
+}
+
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_ALLOWED = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS']);
 

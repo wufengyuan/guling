@@ -1,7 +1,7 @@
 // Spec 041 T004 (AC9): restricted Markdown, SVG allowlist (PX-E11 samples), PNG chunks, nested archive detection.
 import { deflateSync, crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { checkPng, checkSvg, isNestedArchive, sanitizeMarkdown, validateSanitizedMarkdown } from '../src/index.ts';
+import { checkPng, checkSvg, isNestedArchive, sanitizeMarkdown, sensitiveFindings, svgScanText, validateSanitizedMarkdown } from '../src/index.ts';
 
 function png(chunks: [string, Buffer][]): Buffer {
   const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
@@ -97,5 +97,20 @@ describe('SVG 文本中的字符引用（安全复审 L6）', () => {
     expect(checkSvg(svg('合成图标'))).toEqual([]);
     expect(checkSvg(svg('&#49;&#51;&#56;'))).toContain('text-reference');
     expect(checkSvg(svg('a &amp; b'))).toContain('text-reference');
+  });
+});
+
+describe('SVG 图标的敏感数据扫描文本（自测 2026-11-29）', () => {
+  // A plugin icon drawn with path coordinates such as "A18 18 0 0 1 50 42": the identifier rules join digits separated by
+  // spaces or dots, so the raw SVG read as a mobile number and the server refused the whole intake report.
+  const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M14 42 A18 18 0 0 1 50 42" fill="none" stroke="#2563eb" stroke-width="4"/><rect x="10" y="46" width="44" height="6" rx="3"/></svg>';
+  it('几何属性（路径坐标、尺寸、变换）不参与扫描，图标不再被误判为手机号', () => {
+    expect(sensitiveFindings(ICON)).toContain('手机号');
+    expect(sensitiveFindings(svgScanText(ICON))).toEqual([]);
+  });
+  it('文字内容与非几何属性值照样扫描', () => {
+    expect(sensitiveFindings(svgScanText('<svg xmlns="http://www.w3.org/2000/svg"><title>联系 138 0013 8000</title></svg>'))).toContain('手机号');
+    expect(sensitiveFindings(svgScanText('<svg xmlns="http://www.w3.org/2000/svg" aria-label="13800138000"><path d="M0 0"/></svg>'))).toContain('手机号');
+    expect(sensitiveFindings(svgScanText('<svg xmlns="http://www.w3.org/2000/svg"><g id="p-110101199003071234"/></svg>'))).toContain('身份证号');
   });
 });

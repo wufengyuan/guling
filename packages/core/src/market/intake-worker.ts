@@ -13,7 +13,7 @@ import type { Clock } from '../clock.ts';
 import { compileFormats, scanRequest } from '../egress-guard.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import { lockOrder } from './conflicts.ts';
-import { checkPng, checkSvg, ICON_MAX_BYTES, validateSanitizedMarkdown } from './display.ts';
+import { checkPng, checkSvg, ICON_MAX_BYTES, svgScanText, validateSanitizedMarkdown } from './display.ts';
 import { decideIntake, detailSha256 } from './intake-decision.ts';
 import { IntakeHostError, type ClaimedVersion, type FileItem, type IntakeHost, type IntakeRepository, type IntakeResult, type PendingIntake, type ReferenceRows, type StoredPackage } from './ports.ts';
 import { parseIntakeReport, ReportInvalid } from './report-schema.ts';
@@ -317,7 +317,7 @@ export class MarketIntakeWorker {
     if (report.display.readme !== null && (!validateSanitizedMarkdown(report.display.readme) || this.sensitive(report.display.readme))) bad('readme');
     if (report.display.icon !== null) {
       const icon = Buffer.from(report.display.icon.base64, 'base64');
-      if (icon.length > ICON_MAX_BYTES || (report.display.icon.type === 'svg' ? checkSvg(icon.toString('utf8')).length > 0 || this.sensitive(icon.toString('utf8')) : checkPng(icon).length > 0)) bad('icon');
+      if (icon.length > ICON_MAX_BYTES || (report.display.icon.type === 'svg' ? checkSvg(icon.toString('utf8')).length > 0 || this.sensitive(svgScanText(icon.toString('utf8'))) : checkPng(icon).length > 0)) bad('icon');
     }
     for (const s of report.classification.skills) if (this.sensitive(s.name) || this.sensitive(s.description)) bad('skill text');
     for (const h of report.hints) if (h.detail !== undefined && this.sensitive(h.detail)) bad('hint text');
