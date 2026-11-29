@@ -141,7 +141,7 @@ RUN set -eu; R=/opt/sbxroot; \
   chmod 0755 "$R/usr/local/bin/pnpm"; \
   mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws" "$R/ws" "$R/presets" "$R/roots/dsh-home" "$R/roots/agents-home"; \
   chmod 0644 "$R/opt/guling/forwarder.ts" "$R/opt/guling/prep-runner.ts" "$R/opt/guling/wsops.ts" "$R/opt/guling/intake.ts" "$R/opt/guling/view-registry.ts" "$R/opt/guling/read-file.ts" "$R/opt/guling/pack-draft.ts"; \
-  chmod -R a+rX,go-w "$R/opt/guling/core" "$R/opt/trivy"; chmod 0755 "$R/opt/trivy/trivy"; mkdir -p "$R/in" "$R/vulndb"; \
+  chmod -R a+rX,go-w "$R/opt/guling/core" "$R/opt/trivy"; chmod 0755 "$R/opt/trivy/trivy"; mkdir -p "$R/in" "$R/vulndb" "$R/seed"; \
   find "$R" -xdev \( -perm -4000 -o -perm -2000 \) -type f -exec chmod ug-s {} +; \
   test -z "$(find "$R" -xdev -perm /6000 -type f)"; \
   test ! -e "$R/app" && test ! -e "$R/usr/local/bin/runsc" && test ! -e "$R/usr/local/bin/gvisor-bin"; \
