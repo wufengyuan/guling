@@ -28,7 +28,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
   it('lists ask_user and valid connector tools as <connector>_<tool>, reading with catalog tokens', async () => {
     const { catalog, tokens } = catalogWith({ his: [tool('lab_query', { kind: 'read', level: 'L2', fieldLevels: { 'items[].item': 'L1' } })] });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_lab_query']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_lab_query']);
     expect(catalog.get('his_lab_query')).toMatchObject({ connector: 'his', tool: 'lab_query', kind: 'read', level: 'L2', fieldLevels: { 'items[].item': 'L1' } });
     expect(tokens).toHaveLength(1);
   });
@@ -46,7 +46,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
       ],
     });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_ok_tool']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_ok_tool']);
     expect(logs.filter((l) => l.event === 'catalog.tool-skipped')).toHaveLength(6);
   });
 
@@ -59,7 +59,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
       ],
     });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_find']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_find']);
     expect(catalog.get('his_find')).toMatchObject({ identifiers: { 'items[].mrn': 'patient' }, handleParams: { patient: 'patient' } });
   });
 
@@ -73,7 +73,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
       ],
     });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_declared', 'his_plain']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_declared', 'his_plain']);
     expect(logs.filter((l) => l.event === 'catalog.tool-skipped' && String(l.problem).startsWith('undeclared identifying parameter'))).toHaveLength(2);
   });
 
@@ -88,7 +88,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
       ],
     });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_fine']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_fine']);
     expect(logs.filter((l) => String(l.problem).startsWith('injection:'))).toHaveLength(2);
     expect(logs.filter((l) => l.problem === 'metadata-too-large')).toHaveLength(2);
   });
@@ -96,7 +96,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
   it('two entries resolving to one bus name: neither is listed, and an alert is logged', async () => {
     const { catalog, logs } = catalogWith({ his: [tool('lab_query', { kind: 'read', level: 'L0' }), tool('lab_query', { kind: 'write', level: 'L2' }), tool('other', { kind: 'read', level: 'L0' })] });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_other']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_other']);
     expect(logs).toContainEqual(expect.objectContaining({ level: 'alert', event: 'catalog.duplicate-name', tool: 'his_lab_query' }));
   });
 
@@ -110,7 +110,7 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
       ],
     });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'his_fine']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'his_fine']);
   });
 
   it('an unreachable connector loses its tools until it answers again', async () => {
@@ -126,6 +126,8 @@ describe('REQ-DP-001 工具目录（规格 010 AC1）', () => {
   it('refuses reserved and malformed connector registrations', () => {
     expect(() => validateRegistrations([{ name: 'guling-server', url: 'http://x/mcp' }])).toThrow(/not allowed/);
     expect(() => validateRegistrations([{ name: 'ask', url: 'http://x/mcp' }])).toThrow(/not allowed/);
+    // Spec 056 P1: `kb` would let a connector tool take the built-in kb_search's name.
+    expect(() => validateRegistrations([{ name: 'kb', url: 'http://x/mcp' }])).toThrow(/not allowed/);
     expect(() => validateRegistrations([{ name: 'a_b', url: 'http://x/mcp' }])).toThrow(/not allowed/);
     expect(() => validateRegistrations([{ name: 'ab', url: 'http://u:p@x/mcp' }])).toThrow(/url/);
     expect(() => validateRegistrations([{ name: 'ab', url: 'http://x/mcp' }, { name: 'ab', url: 'http://y/mcp' }])).toThrow(/duplicate/);
@@ -180,7 +182,7 @@ describe('REQ-DP-002 统计型连接器的收录（规格 027 AC8）', () => {
       log: (e) => void logs.push(e),
     });
     await catalog.refresh();
-    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'lake_icd_lookup', 'lake_stats']);
+    expect(catalog.list().map((t) => t.name)).toEqual(['ask_user', 'delegate_executor', 'kb_search', 'lake_icd_lookup', 'lake_stats']);
     expect(catalog.get('lake_stats')).toMatchObject({ statistical: true, aggregate, revision: 'syn-1' });
     expect(catalog.get('lake_icd_lookup')).toMatchObject({ statistical: true, revision: 'syn-1' });
     expect(logs.map((l) => [l.tool, l.problem])).toEqual([

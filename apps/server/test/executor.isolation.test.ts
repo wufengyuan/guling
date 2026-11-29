@@ -50,7 +50,7 @@ describe('NFR-SEC-001 执行者隔离', () => {
       const first = s.sim.requests.find((q) => JSON.stringify(q.body).includes('rec_note_save {'))!;
       const offered = (first.body.tools ?? []).map((t: { function: { name: string } }) => t.function.name);
       expect(offered).toContain('mcp__guling__rec_l3');
-      for (const hidden of ['rec_note_save', 'rec_rows', 'ask_user', 'delegate_executor']) expect(offered).not.toContain(`mcp__guling__${hidden}`);
+      for (const hidden of ['rec_note_save', 'rec_rows', 'ask_user', 'delegate_executor', 'kb_search']) expect(offered).not.toContain(`mcp__guling__${hidden}`);
       expect(s.seen.filter((c) => c.context.sessionId === r.row.child_session_id)).toEqual([]);
       // Break-glass on the parent: the executor's connector scope stays the space default.
       const started = await s.req('POST', `/api/sessions/${p.id}/break-glass`, x, { reason: '合成紧急访问理由（执行者范围测试）', minutes: 30 });

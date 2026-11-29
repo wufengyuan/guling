@@ -43,6 +43,10 @@ export const MATRIX: Record<'guling_dataplane' | 'guling_gateway' | 'guling_arch
       session_events: { select: ['tenant_id', 'session_id', 'seq', 'type', 'created_at'] },
       kernel_instances: { select: ['tenant_id', 'id', 'instance_class', 'trial'] },
       kernel_credentials: { select: ['tenant_id', 'session_id', 'parent_session_id'] },
+      // Spec 056 P1 (migration 0065): kb_search reads the space's knowledge base — never kb_versions.content.
+      kb_documents: { select: ['tenant_id', 'id', 'space_id', 'title', 'level', 'status', 'current_version', 'updated_at'] },
+      kb_versions: { select: ['tenant_id', 'id', 'document_id', 'version'] },
+      kb_chunks: { select: ['tenant_id', 'version_id', 'seq', 'text', 'start_offset', 'end_offset', 'heading'] },
     },
     // backfill_entity_handles_sealed / backfill_audit exist from 0019 until 0020 (N4); filtered below once dropped.
     execute: ['auth_kernel_credential', 'auth_tool_context', 'auth_data_mount', 'data_tool_catalog', 'data_report_credential_leak', 'auth_stamp_host', 'plugin_catalog_assignments', 'plugin_runner_mark_anomalous', 'register_handle_key', 'dek_insert', 'dek_reserve', 'dek_mark_verified', 'guling_sm3', 'handle_scheme_pin', 'reveal_data_tool', 'backfill_entity_handles_sealed', 'backfill_audit'],
@@ -127,7 +131,7 @@ describe('NFR-SEC-001 授权矩阵（规格 019 AC9）', () => {
 
   it('data-plane reads none of the L3 free-text columns (except tool_writes.args / result) and no password hash', async () => {
     // Spec 020: the ciphertext columns too; plaintext names only while they exist (until 0020).
-    const denied = ['sessions.title', 'approvals.title', 'approvals.question', 'approvals.options', 'approvals.answer', 'space_grants.reason', 'break_glass.reason', 'break_glass.review_note', 'members.password_hash', 'members.idp_subject_hmac', 'session_events.payload',
+    const denied = ['kb_versions.content', 'kb_documents.created_by', 'sessions.title', 'approvals.title', 'approvals.question', 'approvals.options', 'approvals.answer', 'space_grants.reason', 'break_glass.reason', 'break_glass.review_note', 'members.password_hash', 'members.idp_subject_hmac', 'session_events.payload',
       'sessions.title_enc', 'approvals.title_enc', 'approvals.question_enc', 'approvals.answer_enc', 'space_grants.reason_enc', 'break_glass.reason_enc', 'session_events.payload_enc'].filter((tc) => columns.get(tc.split('.')[0]!)?.includes(tc.split('.')[1]!));
     for (const tc of denied) {
       const [t, c] = tc.split('.') as [string, string];

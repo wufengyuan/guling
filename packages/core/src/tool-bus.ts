@@ -25,6 +25,7 @@ import { DATA_TOOL_INTERNAL } from './data-plugins/mounts.ts';
 import { DATA_REFUSAL_TEXT, DATA_RESULT_MAX_CHARS_DEFAULT, DATA_TOOL_ERROR_TEXT, dataAllowlist, dataPostChecks, dataPreChecks, type DataRefusalCode, type ExecutorLevelInput } from './data-plugins/gateway.ts';
 import { MOUNT_ID } from './data-plugins/mounts.ts';
 import { processDataResult } from './data-plugins/result.ts';
+import { KB_AGENT_CANDIDATES, KB_SEARCH_TOOL, kbLevelsUpTo, kbQueryTerms, kbResultText, rankKbHits, type KbAgentSearchPort } from './knowledge/agent-search.ts';
 import { TOOL_NAME as DATA_TOOL_NAME } from './data-plugins/declaration.ts';
 import { AGGREGATE_REASON, checkAggregate, CONNECTOR_ERROR_CODE, sourceRoleProblem, statisticalAllowed, statisticalErrorText, STATISTICAL_NONPROD_TEXT } from './statistical.ts';
 import { DAILY_PAUSED_TEXT, dailyRefusal, type ConnectorUsageStore } from './statistical-budget.ts';
@@ -165,6 +166,8 @@ export const EXECUTOR_TEXT = {
 
 /** The platform built-in that delegates to an executor (spec 024 AC2). */
 export const DELEGATE_EXECUTOR = 'delegate_executor';
+/** The built-in that asks the session's own member (spec 010). */
+export const ASK_USER_TOOL = 'ask_user';
 /** Parent instance classes that may delegate (AC22): personal and shared space instances (evaluation: spec 035). */
 const DELEGATING_CLASSES = new Set(['personal', 'space']);
 
@@ -557,6 +560,8 @@ export class ToolBusService {
   private readonly executors: { gateway: ExecutorGateway; ledgerStore: ExecutorLedgerStore; ledger: ExecutorLedger; epoch: string } | undefined;
   /** Spec 024 AC6: the deployment's backends (MODEL_BACKENDS_FILE); empty = every catalog model may leave the domain. */
   private readonly backends: BackendDomains;
+  /** Spec 056 P1: the knowledge base read port of `kb_search` (absent: the tool is hidden and refused). */
+  private readonly knowledge: KbAgentSearchPort | undefined;
   /** Spec 044 security L4: catalog cache by mount and generation. */
   private readonly dataCatalogs = new Map<string, { generation: number; tools: DataToolDescriptor[] }>();
 
@@ -604,8 +609,11 @@ export class ToolBusService {
     executors?: { gateway: ExecutorGateway; ledgerStore: ExecutorLedgerStore; ledger: ExecutorLedger; epoch: string };
     /** Spec 024 AC6: MODEL_BACKENDS_FILE names and egress (the data plane refuses to start without it). */
     backends?: BackendDomains;
+    /** Spec 056 P1: the space knowledge base behind the built-in `kb_search` (absent: the tool is hidden and refused). */
+    knowledge?: KbAgentSearchPort;
   }) {
     this.executors = deps.executors;
+    this.knowledge = deps.knowledge;
     this.backends = deps.backends ?? new Map();
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -827,7 +835,7 @@ export class ToolBusService {
       const state = r.state ?? (await this.stateOf(r.ctx));
       // No arguments here: the identifying-parameter rule does not apply, every call is decided again (spec 017 AC4).
       // Spec 036 AC4: a preset narrows the list (platform tools aside); the PDP input stays the space allowlist.
-      return this.toolsFor(state).filter((t) => this.statisticalAllows(state, t) && (t.name !== DELEGATE_EXECUTOR || this.delegationProblem(state) === undefined) && this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
+      return this.toolsFor(state).filter((t) => this.statisticalAllows(state, t) && (t.name !== DELEGATE_EXECUTOR || this.delegationProblem(state) === undefined) && this.builtinAvailable(t) && this.decideFor(state, t, undefined).decision !== 'deny' && this.presetAllows(state, t) && !(state.trial && trialActionOf(t, 'allow') === 'refuse-builtin'));
     } catch {
       return [];
     }
@@ -925,8 +933,56 @@ export class ToolBusService {
     if (d.decision === 'needs_approval' && state.turnOrigin === 'executor') return this.denied(ctx, toolName, EXECUTOR_TEXT.turnRestricted, { ...this.basisOf(state, d), code: 'executor-turn-restricted' });
     if (d.decision === 'needs_approval') return this.toApproval(state, tool, args, d);
     if (tool.connector === null && tool.name === DELEGATE_EXECUTOR) return this.delegate(state, args, d);
-    if (tool.connector === null) return this.askUser(ctx, args);
+    // Spec 056 P1: every built-in has its own branch; an unknown built-in is refused (never treated as ask_user).
+    if (tool.connector === null && tool.name === KB_SEARCH_TOOL) return this.kbSearch(state, tool, args, d);
+    if (tool.connector === null && tool.name === ASK_USER_TOOL) return this.askUser(ctx, args);
+    if (tool.connector === null) return this.denied(ctx, toolName, '工具不存在或暂不可用', this.basisOf(state, d));
     return this.read(state, tool, args, d);
+  }
+
+  /** Spec 056 P1: a built-in whose service is not wired here is hidden (and refused when called). */
+  private builtinAvailable(tool: ToolDescriptor): boolean {
+    return tool.connector !== null || tool.name !== KB_SEARCH_TOOL || this.knowledge !== undefined;
+  }
+
+  /**
+   * Spec 056 P1: `kb_search` — the session's own space (from the verified credential, never from the model), current
+   * versions of active documents only, and only documents whose level is within the decision's allowed level (capped at
+   * L2: the knowledge base never holds L3). The passages go through the marker neutraliser and the input guard like any
+   * tool result; the audit row is written before the result is returned (failure refuses).
+   */
+  private async kbSearch(state: CallState, tool: ToolDescriptor, args: Record<string, unknown>, d: Decision): Promise<ToolCallResult> {
+    const ctx = state.ctx;
+    const cap: DataLevel = rankOf(d.allowedLevel) <= rankOf('L2') ? d.allowedLevel : 'L2';
+    const basis: AuditBasis = { ...this.basisOf(state, d), level: cap };
+    if (this.knowledge === undefined) return this.denied(ctx, tool.name, '工具不存在或暂不可用', basis);
+    const q = Object.keys(args).every((k) => k === 'query') ? kbQueryTerms(args.query) : undefined;
+    if (q === undefined) return this.denied(ctx, tool.name, '参数不正确：query 为 1–200 字的检索词', basis);
+    const levels = kbLevelsUpTo(cap);
+    let text: string;
+    let injection: InjectionHit[] = [];
+    try {
+      const candidates = levels.length === 0 ? [] : await this.knowledge.candidates(ctx.tenantId, ctx.spaceId, q.patterns, levels, KB_AGENT_CANDIDATES);
+      // Defence in depth: the store filters by level and space; anything else it returned is dropped here.
+      const hits = rankKbHits(candidates, q.terms, levels);
+      const raw = neutraliseMarkers(kbResultText(hits, levels.at(-1)));
+      if (raw.length > MAX_INSPECTED) return this.denied(ctx, tool.name, '结果过大', basis);
+      const g = await this.guard.inspect(raw, { tenantId: ctx.tenantId, spaceId: ctx.spaceId, instanceId: ctx.instanceId });
+      if (g.tooLarge === true) return this.denied(ctx, tool.name, '结果过大', basis);
+      text = String(g.value);
+      injection = g.hits;
+    } catch (error) {
+      this.log({ level: 'warn', event: 'kb-search.failed', tenantId: ctx.tenantId, error: error instanceof Error ? error.name : 'unknown' });
+      return this.denied(ctx, tool.name, '服务暂不可用', basis);
+    }
+    const payload: PepDecisionPayload = { tool: tool.name, decision: d.decision, reason: d.reason };
+    try {
+      await this.record(ctx, payload, injection, basis);
+    } catch {
+      return fail('服务暂不可用');
+    }
+    this.emit(ctx, payload);
+    return { isError: false, text: truncate(text) };
   }
 
   // ── Executors (spec 024) ─────────────────────────────────────────────────────────────────────────────────────

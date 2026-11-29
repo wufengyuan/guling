@@ -1,4 +1,5 @@
-// Tool directory (spec 010 AC1): the built-in ask_user plus every connector tool whose `_meta.guling` is valid.
+// Tool directory (spec 010 AC1): the built-ins (ask_user, delegate_executor, kb_search) plus every connector tool whose
+// `_meta.guling` is valid.
 import { reviewUnits, statisticalIntakeProblem, toolIntakeProblem, type AggregateDecl, type DataLevel, type GuardOptions, type ListedTool, type ToolCatalog, type ToolDescriptor, type ToolKind } from '@guling/core';
 import type { ServiceTokenSigner } from '@guling/crypto';
 
@@ -21,7 +22,8 @@ export interface ConnectorRegistration {
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 
 export const CONNECTOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
-const RESERVED = (name: string) => name.startsWith('guling') || name === 'ask';
+// `ask` / `kb` would let a connector's `<name>_<tool>` take a built-in's name (ask_user, kb_search).
+const RESERVED = (name: string) => name.startsWith('guling') || name === 'ask' || name === 'kb';
 
 export const ASK_USER: CatalogEntry = {
   name: 'ask_user',
@@ -58,6 +60,27 @@ export const DELEGATE_EXECUTOR: CatalogEntry = {
       tools: { type: 'array', maxItems: 20, items: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,95}$' } },
     },
     required: ['task'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Spec 056 P1: the built-in knowledge base search of the session's own space. Declared L2 (the highest level a knowledge
+ * document may hold): the bus reads only documents within the session's allowed level, and a personal instance whose
+ * domain-only flag is stale is refused it like any other L2 tool.
+ */
+export const KB_SEARCH: CatalogEntry = {
+  name: 'kb_search',
+  connector: null,
+  tool: 'kb_search',
+  title: '检索本空间知识库',
+  kind: 'read',
+  level: 'L2',
+  description: '在本空间知识库（每份文档的当前版本）中按关键词检索，返回至多 5 段原文及出处（文档、版本、段号、所在标题）。回答引用时请注明出处。',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string', minLength: 1, maxLength: 200, description: '检索词，空格分隔' } },
+    required: ['query'],
     additionalProperties: false,
   },
 };
@@ -115,7 +138,7 @@ function inputParamsOf(t: ListedTool): string[] {
 type Rpc = (url: string, token: string, method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
 export class RegistryCatalog implements ToolCatalog {
-  private entries = new Map<string, CatalogEntry>([[ASK_USER.name, ASK_USER], [DELEGATE_EXECUTOR.name, DELEGATE_EXECUTOR]]);
+  private entries = new Map<string, CatalogEntry>([[ASK_USER.name, ASK_USER], [DELEGATE_EXECUTOR.name, DELEGATE_EXECUTOR], [KB_SEARCH.name, KB_SEARCH]]);
   private timer: NodeJS.Timeout | undefined;
   private readonly connectors: ConnectorRegistration[];
   private readonly signer: ServiceTokenSigner;
@@ -187,9 +210,10 @@ export class RegistryCatalog implements ToolCatalog {
     }
     // Two entries resolving to one bus name: keep neither (never guess which one the model meant).
     const count = new Map<string, number>();
-    for (const e of [ASK_USER, DELEGATE_EXECUTOR, ...found]) count.set(e.name, (count.get(e.name) ?? 0) + 1);
+    for (const e of [ASK_USER, DELEGATE_EXECUTOR, KB_SEARCH, ...found]) count.set(e.name, (count.get(e.name) ?? 0) + 1);
     for (const [name, n] of count) if (n > 1) this.log({ level: 'alert', event: 'catalog.duplicate-name', tool: name });
-    this.entries = new Map([ASK_USER, DELEGATE_EXECUTOR, ...found.filter((e) => count.get(e.name) === 1)].map((e) => [e.name, e]));
+    // Built-ins are always kept (a connector can no longer take their names; see RESERVED).
+    this.entries = new Map([ASK_USER, DELEGATE_EXECUTOR, KB_SEARCH, ...found.filter((e) => count.get(e.name) === 1)].map((e) => [e.name, e]));
   }
 
   /**

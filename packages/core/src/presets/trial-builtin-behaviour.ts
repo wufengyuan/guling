@@ -9,6 +9,8 @@ export type TrialBuiltinBehaviour = 'normal' | 'refuse';
 export const TRIAL_BUILTIN_BEHAVIOUR: Readonly<Record<string, TrialBuiltinBehaviour>> = Object.freeze({
   /** Answered by the author themself. */
   ask_user: 'normal',
+  /** Spec 056 P1: a read of the space's own knowledge base (as planned for 5.2). */
+  kb_search: 'normal',
 });
 
 export const TRIAL_WRITE_SKIPPED_TEXT = '试跑会话不执行写操作，未创建待办';

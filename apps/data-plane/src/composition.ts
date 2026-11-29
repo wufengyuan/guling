@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { compileFormats, ExecutorLedger, ExecutorSealService, newLedgerEpoch, serverModelBackends, ACCESS_POLICY, CredentialService, FixturePluginSet, testRecorderFile, HandleService, localToolsOf, PluginSetExecutable, RevealLimiter, RevealService, TenancyService, TenantKeyring, ToolBusService, createRuleInputGuard, createSupervisedInputGuard, WebSessionService, type AuditSink, type DataInvoker, type DekWrapper, type InputGuard } from '@guling/core';
 import { readFileSync, statSync } from 'node:fs';
 import { Ed25519TokenSigner, HandleKeyring, serviceTokenSignerFromPem, servicePublicPem, suiteFromEnv, verifiersFor, type CryptoSuite } from '@guling/crypto';
-import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, PgExecutorLedgerStore, PgExecutorSealStore, type DbConfig } from '@guling/db';
+import { ColumnCrypto, Database, PgAuditSink, PgPluginCatalogSource, PgDekStore, PgBreakGlassStore, PgHandleKeyRegistry, PgHandleStore, PgHumanTurnSource, PgPendingWriteSource, PgRevealBudgetStore, PgRevealContextSource, PgRevealDataToolSource, PgConnectorUsageStore, PgCredentialStore, PgDataPlaneSessionReader, PgHostRegistry, PgSpaceConfigStore, PgTenancyRepo, PgToolContextSource, PgToolWriteStore, PgWebSessionStore, PgExecutorLedgerStore, PgExecutorSealStore, PgKbAgentSearch, type DbConfig } from '@guling/db';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileDekWrapper, FileKv, ProviderDekWrapper, SoftSmProvider } from '@guling/secrets';
@@ -208,6 +208,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     ...(claimsSigner === undefined ? {} : { claims: (c: Record<string, unknown>) => claimsSigner.sign({ ...c, sub: 'data-plane', typ: 'data-claims', aud: String(c.aud) }, 60) }),
   };
   const usage = new PgConnectorUsageStore(db);
+  const kbSearch = new PgKbAgentSearch(db);
   const lakeTelemetry = new LakeTelemetry({ log });
   // Spec 024: one ledger and one epoch per process (a restart makes served executors unverifiable, H1); the backends file
   // judges whether an execution model is in the domain (read failure refuses to start).
@@ -247,6 +248,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     // Slow path (write execution) only; tool calls get break-glass from auth_tool_context. No `pdp` here: production
     // uses the rule PDP over ACCESS_POLICY (ADR-0022; composition.test.ts asserts it).
     breakGlass: new PgBreakGlassStore(db),
+    // Spec 056 P1: the built-in kb_search reads the session's own space knowledge base (column grants, migration 0065).
+    knowledge: kbSearch,
     // Spec 027 AC9 / AC16: daily caps of statistical connectors and the lake metrics (in-process until 4.7).
     usage,
     observe: (o) => lakeTelemetry.observe(o),

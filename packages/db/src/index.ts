@@ -32,6 +32,7 @@ export { PgDataMountSource, PgSessionDataMounts, PgDataPluginRepository } from '
 export { PgExecutorLedgerStore, PgExecutorSealStore, PgExecutorStore } from './executors.ts';
 export { PgApprovalOverviewStore } from './console-governance.ts';
 export { PgKnowledgeStore } from './knowledge.ts';
+export { PgKbAgentSearch } from './knowledge-agent.ts';
 export { PgMemoryStore, type PgMemoryRecord } from './memory.ts';
 export { PgEvaluationStore, PgFeedbackStore } from './evaluation.ts';
 export { PgArtifactStore } from './artifacts.ts';
