@@ -188,7 +188,9 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
     const s = await driver.openSession({ workingDirectory: ws, toolMounts: [] });
     const marker = `refused-${Date.now()}`;
     const before = sim.requests.length;
-    await expect(driver.prompt(s.sessionId, `[[fail:403]] ${marker}`)).rejects.toThrow();
+    const refused = await driver.prompt(s.sessionId, `[[fail:403]] ${marker}`).then(() => undefined, (e: unknown) => e);
+    // Guling shows the gateway's own refusal text (core turn-failure): DSH must keep "<status>: <error object>" in the detail.
+    expect(refused).toMatchObject({ code: 'rpc-failed', detail: expect.stringMatching(/ 403: \{.*"message":"sim-model scripted failure"/) });
     expect(sent(marker, before)).toHaveLength(1); // no retry
     expect(events.filter((e) => e.sessionId === s.sessionId)).toEqual([]);
     // The refused message stays in the history without a reply: the same session is refused again.

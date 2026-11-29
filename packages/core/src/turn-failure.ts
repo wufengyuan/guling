@@ -24,7 +24,7 @@ export function identifierRefusalMessage(rules: readonly string[]): string {
 
 /**
  * Fixed texts of model-gateway refusals a member can meet in a turn (each is a `GatewayError` message; a test keeps the
- * list in step with the gateway sources). Longest first, so a text that contains another wins.
+ * list in step with the gateway sources).
  */
 export const GATEWAY_TURN_MESSAGES: readonly string[] = [
   '模型提供商拒绝了 API 密钥：请管理员在“设置 › 模型”中检查并更新密钥',
@@ -46,26 +46,38 @@ export const GATEWAY_TURN_MESSAGES: readonly string[] = [
   '模型后端暂不可用',
   '模型后端返回错误',
   '模型密钥暂不可用',
-].toSorted((a, b) => b.length - a.length);
+];
 
-// A recognised text must sit where the provider SDK puts the gateway's message — right after the HTTP status ("403 …"),
-// so a fixed phrase quoted elsewhere in the detail (e.g. inside a tool error) is not taken as the reason (security review L1).
-const STATUS = String.raw`(?:^|[\s:])[45]\d\d `;
-const IDENTIFIER_IN_DETAIL = new RegExp(`${STATUS}${IDENTIFIER_PREFIX}(?:（([^（）]{1,80})）)?`);
-const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const FIXED_IN_DETAIL = GATEWAY_TURN_MESSAGES.map((m) => ({ m, re: new RegExp(`${STATUS}${escape(m)}`) }));
+// The gateway's message as the kernel reports it: right after the HTTP status, either as text ("403 <message>") or as the
+// provider's error object ("403: {"type":…,"message":"<message>"}", DSH 0.2.2). Only a message that is exactly one of the
+// fixed texts counts, so a phrase quoted elsewhere in the detail (e.g. inside a tool error) is never taken as the reason
+// (security review L1).
+const STATUS_THEN_REST = /(?:^|[\s:])[45]\d\d:? ([^\n]{1,2000})$/;
+function gatewayMessage(detail: string): string | undefined {
+  const rest = STATUS_THEN_REST.exec(detail)?.[1]?.trim();
+  if (rest === undefined) return undefined;
+  if (!rest.startsWith('{')) return rest;
+  try {
+    const body = JSON.parse(rest) as { message?: unknown; error?: { message?: unknown } };
+    const m = body.message ?? body.error?.message;
+    return typeof m === 'string' ? m : undefined;
+  } catch {
+    return undefined;
+  }
+}
+const IDENTIFIER_EXACT = new RegExp(`^${IDENTIFIER_PREFIX}(?:（([^（）]{1,80})）)?$`);
 
 /** The message of a failed turn: a recognised gateway refusal, a kernel availability error, or the generic text. */
 export function turnFailureMessage(error: unknown): string {
   if (!isKernelError(error)) return TURN_FAILED;
   if (error.code === 'closed' || error.code === 'timeout') return `${TURN_FAILED}：${error.message}`;
-  const detail = typeof error.detail === 'string' ? error.detail : '';
-  if (detail === '') return TURN_FAILED;
-  const id = IDENTIFIER_IN_DETAIL.exec(detail);
+  const message = typeof error.detail === 'string' ? gatewayMessage(error.detail) : undefined;
+  if (message === undefined) return TURN_FAILED;
+  const id = IDENTIFIER_EXACT.exec(message);
   if (id !== null) {
     // Rebuilt from known labels only: an unknown piece is dropped, never echoed.
     const labels = (id[1] ?? '').split('、').filter((l) => KNOWN_LABELS.has(l));
     return labels.length === 0 ? IDENTIFIER_PREFIX : `${IDENTIFIER_PREFIX}（${[...new Set(labels)].join('、')}）`;
   }
-  return FIXED_IN_DETAIL.find((f) => f.re.test(detail))?.m ?? TURN_FAILED;
+  return GATEWAY_TURN_MESSAGES.includes(message) ? message : TURN_FAILED;
 }

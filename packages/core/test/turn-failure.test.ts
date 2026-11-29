@@ -24,6 +24,16 @@ describe('turnFailureMessage', () => {
     expect(turnFailureMessage(rpc('tool said 出域网关拒绝：内容含疑似真实标识（身份证号）'))).toBe(TURN_FAILED);
   });
 
+  it('reads the DSH 0.2.2 shape: the provider error object after "<status>:"', () => {
+    const obj = (status: number, message: string) => rpc(`${status}: ${JSON.stringify({ type: 'permission_error', code: 'egress_denied', message, rules: ['cn-id'] })}`);
+    expect(turnFailureMessage(obj(403, identifierRefusalMessage(['cn-id'])))).toBe('出域网关拒绝：内容含疑似真实标识（身份证号）');
+    expect(turnFailureMessage(obj(502, '模型提供商限流，请稍后再试'))).toBe('模型提供商限流，请稍后再试');
+    expect(turnFailureMessage(obj(500, '患者 110101199003071233 内部错误'))).toBe(TURN_FAILED);
+    expect(turnFailureMessage(rpc('403: {not json'))).toBe(TURN_FAILED);
+    // Only an exact fixed text counts (not one embedded in a longer message).
+    expect(turnFailureMessage(obj(403, '前缀 审计暂不可用，已拒绝'))).toBe(TURN_FAILED);
+  });
+
   it('shows fixed gateway refusals such as provider rate limiting', () => {
     expect(turnFailureMessage(rpc('502 模型提供商限流，请稍后再试'))).toBe('模型提供商限流，请稍后再试');
     expect(turnFailureMessage(rpc('403 该实例只能使用域内模型，已拒绝'))).toBe('该实例只能使用域内模型，已拒绝');
