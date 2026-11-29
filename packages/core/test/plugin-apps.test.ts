@@ -122,6 +122,16 @@ describe('REQ-PLG-001 插件应用（规格 051）', () => {
     expect((await rig({ cls: 'personal', drafts, currentArchives: current }).svc.list(P, 's1')).apps).toEqual([]);
   });
 
+  it('实例换代（创作实例重建后加载了试用草稿）后列表立即更新，不用等 15 秒缓存过期（自测 2026-11-29）', async () => {
+    const SHA_DRAFT = 'c'.repeat(64);
+    let current = [{ sha256: SHA_APP, name: '@demo/pipeline' }];
+    const drafts = async () => [{ sha256: SHA_DRAFT, rootName: '@local/csv-nulls', rootVersion: '0.1.0', hints: ['dsh-client'] }];
+    const r = rig({ cls: 'personal-nonprod', drafts, currentArchives: async () => current, now: () => 1_000 });
+    expect((await r.svc.list(P, 's1')).apps.map((a) => a.id)).toEqual(['@demo/pipeline']);
+    current = [...current, { sha256: SHA_DRAFT, name: '@local/csv-nulls' }];
+    expect((await r.svc.list(P, 's1')).apps.map((a) => a.id).toSorted()).toEqual(['@demo/pipeline', '@local/csv-nulls']);
+  });
+
   it('撤回或不再可见的版本、已结束的会话：没有应用，打开与转发 404（安全审查 M1、L2）', async () => {
     expect(await rig({ revoked: true }).svc.list(P, 's1')).toEqual({ apps: [] });
     await expect(rig({ revoked: true }).svc.fetch(P, 's1', '@demo/pipeline', { method: 'GET', path: '/', headers: {}, bodyBase64: '' })).rejects.toMatchObject({ publicCode: 'plugin-app-not-found' });

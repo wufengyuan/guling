@@ -125,7 +125,7 @@ export class PluginAppService {
   private readonly d: PluginAppDeps;
   private readonly modules = new Map<string, { source: string; path: string }>();
   private moduleBytes = 0;
-  private readonly lists = new Map<string, { at: number; apps: (PluginApp & { sha256: string })[] }>();
+  private readonly lists = new Map<string, { at: number; generation: string; apps: (PluginApp & { sha256: string })[] }>();
   private readonly calls = new Map<string, number[]>();
   private readonly running = new Map<string, number>();
   /** The intake host runs one read-file sandbox at a time ("intake host busy"): module reads are queued, and retried. */
@@ -148,9 +148,11 @@ export class PluginAppService {
 
   private async appsOf(s: PluginAppSession): Promise<(PluginApp & { sha256: string })[]> {
     const key = `${s.tenantId}\u0000${s.instanceId}`;
-    const hit = this.lists.get(key);
-    if (hit !== undefined && this.now() - hit.at < 15_000) return hit.apps;
+    // The cache holds for one generation only: a rebuilt instance (e.g. an authoring trial just loaded) lists at once.
     const current = (await this.d.currentArchives(s.tenantId, s.instanceId)) ?? [];
+    const generation = current.map((a) => a.sha256).join(',');
+    const hit = this.lists.get(key);
+    if (hit !== undefined && hit.generation === generation && this.now() - hit.at < 15_000) return hit.apps;
     const catalog = current.length === 0 ? [] : [...(await this.d.catalog(s.tenantId))];
     // Drafts tried in an authoring instance: the same rules, titled by their root package (they never reach the market as such).
     if (current.length > 0 && this.d.instanceClass(s.instanceId) === 'personal-nonprod' && this.d.drafts !== undefined) {
@@ -167,7 +169,7 @@ export class PluginAppService {
       apps.push({ id: c.packageName, title: c.title, version: c.version, sha256: c.sha256 });
     }
     apps.sort((x, y) => x.title.localeCompare(y.title, 'zh'));
-    this.lists.set(key, { at: this.now(), apps });
+    this.lists.set(key, { at: this.now(), generation, apps });
     if (this.lists.size > 2_000) this.lists.delete(this.lists.keys().next().value!);
     return apps;
   }
