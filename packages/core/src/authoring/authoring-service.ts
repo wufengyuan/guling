@@ -39,6 +39,8 @@ const TRIAL_CODE_HINTS: Record<string, string> = {
   'pack-dependency-unavailable': '依赖不在内部包源中：请去掉该依赖，或只用内部包源已有的包',
   'pack-forbidden-file': '目录中有不允许打包的文件（例如 .csv 等数据文件）',
   'pack-failed': '打包失败：请检查 package.json（name、version、files、exports）是否完整',
+  'pack-dir-missing': '草稿目录不存在（可能在实例重建时被移走）：请确认目录路径，或重新创建草稿',
+  'pack-instance-unavailable': '创作实例没有在运行（可能在重新部署后重建）：请在当前创作会话中继续对话，或打开新的创作会话后再试',
 };
 export function trialRejectedNotice(codes: readonly string[]): string {
   const shown = [...new Set(codes)].slice(0, 8);

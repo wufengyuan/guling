@@ -14,7 +14,7 @@ info:
     server 内存中（从不写库），只在入库宿主的无网络 `scan` 沙箱中扫描；根包中的任何敏感数据命中即拒绝并丢弃字节。被拒或失败的草稿只保留原因码、占位的命中与杂凑。
     接口、事件与审计只给出规则与位置（路径命中以 `<redacted-path-N>` 占位；名称、版本与清单先经敏感数据检测），**从不回显命中文本或文件内容**。
 
-    草稿拒绝码（`Draft.codes`）：`pack-path-invalid`、`pack-special-file`、`pack-forbidden-file`（凭据、数据、文档与压缩容器文件，不区分大小写并按文件头识别）、
+    草稿拒绝码（`Draft.codes`）：`pack-path-invalid`、`pack-dir-missing`（草稿目录不存在，2026-11-29）、`pack-instance-unavailable`（创作实例未运行，2026-11-29）、`pack-special-file`、`pack-forbidden-file`（凭据、数据、文档与压缩容器文件，不区分大小写并按文件头识别）、
     `pack-files-unsupported`、`pack-too-large`、`pack-dependency-unavailable`、`pack-peer-unsatisfied`、`pack-timeout`、`pack-failed`、`pack-interrupted`、
     `pack-untraceable`、`sensitive-root`、`sensitive-registered-format`、`sensitive-dependency-unverifiable`、`draft-install-script`（任何包有安装脚本；创作实例从不构建）、
     `draft-name-collision`、`draft-name-reserved`，及规格 041 的结构类原因码。

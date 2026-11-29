@@ -284,6 +284,10 @@ volumes:
   baoaudit: {} # OpenBao 审计设备（值以 HMAC 记录，保留 ≥ 186 天）
   lakedata: {} # 规格 027：合成数据湖（只含合成数据；stack:reset 后按种子重建）
   market-vulndb: {} # 规格 041：离线 Trivy 漏洞库（stack:up 从 MARKET_VULNDB_DIR 导入；入库宿主只读挂载）
+  # 原型期（2026-11-29）：个人宿主与创作宿主各自的持久工作区（WORKSPACE_KEEP_DIR）；stack:reset 清空。
+  ws-keep-p1: {}
+  ws-keep-p2: {}
+  ws-keep-pn1: {}
 
 # 规格 038：插件运行容器（受信运行器 + 每次调用一个 runsc 沙箱）与外部监督进程的公共部分。不使用 Docker 级 runtime: runsc。
 x-plugin-runner: &plugin-runner
@@ -697,6 +701,7 @@ services:
     environment:
       <<: *runtime-personal-env
       HOST_ID: runtime-dsh-p1
+      WORKSPACE_KEEP_DIR: /var/lib/guling/keep
       HOST: 172.30.22.20
       RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-p1:8093
       RELAY_UPSTREAM_DP: https://data-plane.kernel-p1:8094
@@ -707,6 +712,10 @@ services:
       - { source: personal_ca, target: relay_ca }
       - { source: relay_cert_p1, target: relay_cert }
       - { source: relay_key_p1, target: relay_key }
+    # 原型期（2026-11-29）：成员工作区（含创作草稿）放在本宿主的持久卷上，实例重建、宿主重启与重新部署后仍在；
+    # 只挂到宿主容器，每个实例只绑定自己的 租户/空间/成员/用途 目录（apps/runtime-host/src/launcher/launcher.ts bindWorkspace）。
+    volumes:
+      - ws-keep-p1:/var/lib/guling/keep
     cgroup_parent: guling-runtime-p1.slice
     networks:
       kernel-p1: { ipv4_address: 172.30.22.20 }
@@ -752,6 +761,7 @@ services:
       <<: *runtime-personal-env
       HOST_CLASS: personal-nonprod
       HOST_ID: runtime-dsh-pn1
+      WORKSPACE_KEEP_DIR: /var/lib/guling/keep
       HOST: 172.30.26.20
       MAX_INSTANCES: "3"
       HOST_DATA_BUDGET_MIB: "1536"
@@ -773,6 +783,10 @@ services:
       - { source: personal_ca, target: relay_ca }
       - { source: relay_cert_pn1, target: relay_cert }
       - { source: relay_key_pn1, target: relay_key }
+    # 原型期（2026-11-29）：成员工作区（含创作草稿）放在本宿主的持久卷上，实例重建、宿主重启与重新部署后仍在；
+    # 只挂到宿主容器，每个实例只绑定自己的 租户/空间/成员/用途 目录（apps/runtime-host/src/launcher/launcher.ts bindWorkspace）。
+    volumes:
+      - ws-keep-pn1:/var/lib/guling/keep
     cgroup_parent: guling-runtime-pn1.slice
     networks:
       kernel-pn1: { ipv4_address: 172.30.26.20 }
@@ -802,6 +816,7 @@ services:
     environment:
       <<: *runtime-personal-env
       HOST_ID: runtime-dsh-p2
+      WORKSPACE_KEEP_DIR: /var/lib/guling/keep
       HOST: 172.30.23.20
       RELAY_UPSTREAM_MODEL: https://model-gateway.kernel-p2:8093
       RELAY_UPSTREAM_DP: https://data-plane.kernel-p2:8094
@@ -812,6 +827,10 @@ services:
       - { source: personal_ca, target: relay_ca }
       - { source: relay_cert_p2, target: relay_cert }
       - { source: relay_key_p2, target: relay_key }
+    # 原型期（2026-11-29）：成员工作区（含创作草稿）放在本宿主的持久卷上，实例重建、宿主重启与重新部署后仍在；
+    # 只挂到宿主容器，每个实例只绑定自己的 租户/空间/成员/用途 目录（apps/runtime-host/src/launcher/launcher.ts bindWorkspace）。
+    volumes:
+      - ws-keep-p2:/var/lib/guling/keep
     cgroup_parent: guling-runtime-p2.slice
     networks:
       kernel-p2: { ipv4_address: 172.30.23.20 }

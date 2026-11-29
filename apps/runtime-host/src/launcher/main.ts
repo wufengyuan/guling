@@ -6,7 +6,7 @@
 // every data tmpfs unmounted and the launcher exits with 70 so the container restarts empty.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fchownSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statfsSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statfsSync, writeFileSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import {
@@ -64,9 +64,20 @@ const sys: LauncherSys = {
   // Spec 051 revision: no index / redirect / metacopy features (plain copy-up); nosuid, nodev like every data mount.
   mountOverlay: (lower, upper, work, target) =>
     void execFileSync('mount', ['-t', 'overlay', '-o', `lowerdir=${lower},upperdir=${upper},workdir=${work},index=off,redirect_dir=off,metacopy=off,xino=off,nosuid,nodev`, 'overlay', target], { stdio: 'ignore', env: {} }),
+  // Workspace persistence (2026-11-29): a plain bind, then the same nosuid,nodev as every data mount.
+  bindMount: (source, target) => {
+    execFileSync('mount', ['--bind', source, target], { stdio: 'ignore', env: {} });
+    try {
+      execFileSync('mount', ['-o', 'remount,bind,nosuid,nodev', target], { stdio: 'ignore', env: {} });
+    } catch (error) {
+      // Security review L: never left bound without nosuid,nodev (nor bound while the launcher thinks it is not).
+      execFileSync('umount', ['--no-canonicalize', target], { stdio: 'ignore', env: {} });
+      throw error;
+    }
+  },
   statfs: (path) => {
     const s = statfsSync(path);
-    return { usedBytes: (s.blocks - s.bfree) * s.bsize };
+    return { usedBytes: (s.blocks - s.bfree) * s.bsize, freeBytes: s.bavail * s.bsize };
   },
   chownDir: (path, uid, mode) => {
     const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -198,6 +209,25 @@ for (const d of [RUNSC_ROOT, BUNDLES]) mkdirSync(d, { recursive: true, mode: 0o7
 mkdirSync(HOST_DIR, { recursive: true, mode: 0o700 });
 sys.chownDir(HOST_DIR, HOST_UID, 0o700);
 if (readdirSync(ROOT).length > 0) log({ level: 'warn', event: 'launcher.root-not-empty' });
+// Workspace persistence (2026-11-29, prototype period): only for instance hosts of the development form (production
+// needs a per-workspace quota first, spec 039 R109); the keep root must be a real directory (a persistent volume).
+let workspaceKeep: string | undefined;
+if (env.WORKSPACE_KEEP_DIR !== undefined && env.WORKSPACE_KEEP_DIR !== '' && env.HOST_CLASS !== 'intake') {
+  const keep = env.WORKSPACE_KEEP_DIR;
+  const st = (() => {
+    try {
+      return lstatSync(keep);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (form === 'production') log({ level: 'warn', event: 'launcher.workspace-keep-ignored', reason: 'production form' });
+  else if (!keep.startsWith('/') || st === undefined || !st.isDirectory() || st.isSymbolicLink()) log({ level: 'alert', event: 'launcher.workspace-keep-invalid' });
+  else {
+    chmodSync(keep, 0o711);
+    workspaceKeep = keep;
+  }
+}
 
 // 5. Secrets (root 0400 compose secrets): read here, handed over the inherited channel only (N6).
 let init: LauncherEvent;
@@ -265,6 +295,7 @@ const launcher = new Launcher({
   ...(env.INTAKE_VULNDB_DIR ? { vulndbDir: env.INTAKE_VULNDB_DIR } : {}),
   archiveMaxBytes: Math.min(int('MARKET_ARCHIVE_MAX_BYTES', 67_108_864), 67_108_864),
   intakeJobsMax: 2,
+  ...(workspaceKeep === undefined ? {} : { workspaceKeep }),
   emit: (event, handle) => {
     if (host.connected) host.send(event, handle as Socket | undefined);
   },

@@ -207,7 +207,9 @@ describe('规格 043 AC7 打包沙箱脚本（单元）', () => {
     const many = workspace();
     expect((await refused(pack(many.ws, 'plugins/echo', { files: 2, bytes: LIMITS.bytes }))).code).toBe('pack-too-large');
     expect((await refused(pack(many.ws, 'plugins/echo', { files: 100, bytes: 10 }))).code).toBe('pack-too-large');
-    expect((await refused(pack(many.ws, 'plugins/missing'))).code).toBe('pack-path-invalid');
+    // A draft directory that does not exist (e.g. lost with an instance's workspace) is named as such.
+    expect(await refused(pack(many.ws, 'plugins/missing'))).toMatchObject({ code: 'pack-dir-missing', items: ['plugins/missing'] });
+    expect(await refused(pack(many.ws, 'gone/echo'))).toMatchObject({ code: 'pack-dir-missing', items: ['gone'] });
   });
 
   it('REQ-PLG-005 依赖只从作者视图解析，不在视图中的依赖使打包失败并列出名称', async () => {

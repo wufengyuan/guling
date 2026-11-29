@@ -232,6 +232,9 @@ describe('规格 043 AC8 / AC9 创作服务（core）', () => {
     expect(t).toContain('不能用 text');
     expect(t.match(/icon-unsafe/g)).toHaveLength(1);
     expect(trialRejectedNotice(['icon-sensitive'])).toContain('icon-sensitive：图标中的文字或属性值');
+    // 2026-11-29: a draft directory lost with the workspace, or an instance that is not running, is said as such.
+    expect(trialRejectedNotice(['pack-dir-missing'])).toContain('草稿目录不存在（可能在实例重建时被移走）');
+    expect(trialRejectedNotice(['pack-instance-unavailable'])).toContain('创作实例没有在运行');
     expect(trialRejectedNotice(['x-unknown'])).toContain('x-unknown：见草稿面板中的说明');
     expect(trialRejectedNotice(['constructor'])).toContain('constructor：见草稿面板中的说明');
   });

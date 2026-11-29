@@ -1636,7 +1636,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @enum {string} */
-                        code: "pack-path-invalid" | "pack-special-file" | "pack-forbidden-file" | "pack-files-unsupported" | "pack-too-large" | "pack-dependency-unavailable" | "pack-peer-unsatisfied" | "pack-timeout" | "pack-failed";
+                        code: "pack-path-invalid" | "pack-dir-missing" | "pack-special-file" | "pack-forbidden-file" | "pack-files-unsupported" | "pack-too-large" | "pack-dependency-unavailable" | "pack-peer-unsatisfied" | "pack-timeout" | "pack-failed";
                         items: string[];
                     };
                 };

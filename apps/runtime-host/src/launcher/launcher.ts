@@ -10,7 +10,7 @@ import type { Socket } from 'node:net';
 import { AUX_SUFFIX, auxiliaryOciSpec, expectedPersonalCgroup, INTAKE_CORE_DIR, INTAKE_PATH, PACK_DRAFT_PATH, personalOciSpec, PREP_RUNNER_PATH, READ_FILE_PATH, SANDBOX_NODE, TRIVY_PATH, VIEW_REGISTRY_PATH, WSOPS_PATH, workspacePath, type AuxiliaryKind, type HostForm, type KernelChecks } from '@guling/gvisor';
 import { ALLOWED_DATA_DIRS, ALLOWED_LAUNCH_DIRS, LauncherError, type BuildPackage, type CreateParams, type InstanceStat, type IntakeVerify, type LauncherEvent, type LauncherHealth, type LauncherRequest, type LauncherResponse, type PrepAllocation, type PrepExec, type ProfileMountParams } from '../launcher-protocol.ts';
 import { safeRemove } from './fsops.ts';
-import { ensureDirChain, instructionTarget } from './paths.ts';
+import { ensureDirChain, instructionTarget, isRealDirChain } from './paths.ts';
 
 export const HOST_UID = 10010;
 export const SANDBOX_UID = 65534;
@@ -24,8 +24,10 @@ export interface LauncherSys {
    * `upper` / `work` (instance data) at `target`, so plugins can write into their own package directories.
    */
   mountOverlay(lower: string, upper: string, work: string, target: string): void;
-  /** statfs of a mounted data tmpfs (design 3.1 "磁盘用量": never a tree walk). */
-  statfs(path: string): { usedBytes: number };
+  /** Workspace persistence (2026-11-29): `mount --bind source target`, then remounted nosuid,nodev. */
+  bindMount(source: string, target: string): void;
+  /** statfs of a mounted data tmpfs (design 3.1 "磁盘用量": never a tree walk); `freeBytes` for the workspace keep root. */
+  statfs(path: string): { usedBytes: number; freeBytes?: number };
   /** Opens `path` with O_DIRECTORY | O_NOFOLLOW and changes the directory itself: fchmod, then fchown (T001 order). */
   chownDir(path: string, uid: number, mode: number): void;
   /** Runs `fsops.ts <op> <path> [arg]` as `uid` with an empty environment and no inherited descriptors. */
@@ -102,6 +104,13 @@ export interface LauncherConfig {
   intakeJobsMax?: number;
   /** Spec 041: the intake archive limit (MARKET_ARCHIVE_MAX_BYTES, only lower than 64 MiB). */
   archiveMaxBytes?: number;
+  /**
+   * Workspace persistence (2026-11-29, prototype period; compose-dev only): a launcher-owned directory on a persistent
+   * volume (`WORKSPACE_KEEP_DIR`). Each instance's workspace `data/ws` is a bind mount of `<keep>/<T>/<S>/<M>/<P>`, so a
+   * member's workspace (drafts included) survives instance rebuilds, host container restarts and redeploys; homes, the
+   * profile and everything else stay in the instance data tmpfs. Absent: the workspace lives in the tmpfs (spec 039).
+   */
+  workspaceKeep?: string;
 }
 
 /** Fixed command shapes (spec 040 design 4.2). `{pkg}` is the one variable argument of `add`; `{patches}` the patch pairs. */
@@ -203,9 +212,13 @@ interface Inst {
   unverifiedGen?: number;
   /** Spec 041: the pnpm settings the generation was set up with (rewritten as constants after a build). */
   pnpmRc?: Record<string, number>;
+  /** Workspace persistence: `data/ws` is a bind mount of this persistent workspace (`T/S/M/P` below the keep root). */
+  wsKeep?: string;
 }
 
 const INTAKE_REASON = /^[a-z][a-z0-9-]{1,48}$/;
+/** Workspace persistence: the keep volume must have at least this much free space for a binding (prototype mitigation). */
+const KEEP_MIN_FREE_BYTES = 1024 * 1024 * 1024;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const exists = (p: string) => {
@@ -869,6 +882,7 @@ export class Launcher {
     if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
     if ((op === 'quarantine' || op === 'reset') && inst.proc !== undefined) throw new LauncherError('instance-running', 'instance running');
     if (op === 'read-skill' && (cwd === undefined || name === undefined)) throw new LauncherError('launch-invalid', 'read-skill needs cwd and name');
+    this.ensureBound(id, inst);
     const max = this.cfg.workspaceOpsMax ?? 2;
     if (this.workspaceBusy.has(id) || this.workspaceRunning >= max) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
     // Spec 042 (security review M2): `read-skill` holds at most one slot and never the last free one, so quarantine,
@@ -923,6 +937,7 @@ export class Launcher {
     if (inst === undefined || !inst.mounted) throw new LauncherError('not-found', 'no such instance');
     if (inst.ident.purpose !== 'authoring' || this.cfg.hostClass !== 'personal-nonprod') throw new LauncherError('instance-class', 'not an authoring instance');
     if (this.cfg.packShape === undefined) throw new LauncherError('sandbox-unavailable', 'packing not configured');
+    this.ensureBound(id, inst);
     const max = this.cfg.workspaceOpsMax ?? 2;
     if (this.packBusy.has(id) || this.workspaceRunning >= max) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
     this.packBusy.add(id);
@@ -971,6 +986,7 @@ export class Launcher {
     if (inst.ident.purpose !== 'authoring' || this.cfg.hostClass !== 'personal-nonprod') throw new LauncherError('instance-class', 'not an authoring instance');
     const max = this.cfg.workspaceOpsMax ?? 2;
     if (this.workspaceBusy.has(id) || this.workspaceRunning >= max) throw new LauncherError('workspace-ops-busy', 'workspace operations busy');
+    this.ensureBound(id, inst);
     this.workspaceBusy.add(id);
     this.workspaceRunning++;
     const d = this.dir(id);
@@ -1068,7 +1084,71 @@ export class Launcher {
     inst.mounted = true;
     inst.quotaMiB = quotaMiB;
     this.instances.set(id, inst);
+    try {
+      this.bindWorkspace(id, inst);
+    } catch (error) {
+      // Nothing half-mounted stays behind: the tmpfs goes again (it holds nothing yet).
+      try {
+        this.cfg.sys.umount(data);
+        inst.mounted = false;
+      } catch {
+        // left mounted: removed with the instance
+      }
+      if (existing === undefined) this.instances.delete(id);
+      throw error;
+    }
     return inst;
+  }
+
+  /**
+   * Workspace persistence (2026-11-29): binds `<keep>/<T>/<S>/<M>/<P>` over the instance's `data/ws`. Both the mount point
+   * and the keep levels are created by the launcher, every level lstat-checked (never a link): root-owned 0711 down to the
+   * leaf, which is handed to the sandbox user 0700 (like the data tmpfs). One instance per workspace: a retained (stopped)
+   * instance of the same identity gives its binding up; a running one refuses (`exists`). A no-op without a keep root.
+   */
+  private bindWorkspace(id: string, inst: Inst): void {
+    const keep = this.cfg.workspaceKeep;
+    if (keep === undefined || inst.wsKeep !== undefined) return;
+    const e = inst.ident;
+    const key = [e.tenantId, e.spaceId, e.memberId, e.purpose];
+    const keyText = key.join('/');
+    for (const [otherId, other] of this.instances) {
+      if (otherId === id || other.wsKeep !== keyText) continue;
+      // Security review L: neither a running sandbox nor a running workspace / packing sandbox loses the workspace.
+      if (other.proc !== undefined || this.workspaceBusy.has(otherId) || this.packBusy.has(otherId)) throw new LauncherError('exists', 'workspace in use by another instance');
+      this.unbindWorkspace(otherId, other);
+    }
+    // Security review M (prototype mitigation): the keep volume has no per-workspace quota; a nearly full disk refuses.
+    const free = this.cfg.sys.statfs(keep).freeBytes;
+    if (free !== undefined && free < KEEP_MIN_FREE_BYTES) {
+      this.cfg.log({ level: 'alert', event: 'launcher.workspace-keep-full', freeMiB: Math.floor(free / 1024 / 1024) });
+      throw new LauncherError('data-budget-exceeded', 'workspace volume nearly full');
+    }
+    // The mount point in the freshly mounted (empty) data tmpfs, created and handed over like the launcher's own levels.
+    const ws = ensureDirChain(this.cfg.root, [id, 'data', WORKSPACE_DIR], 0o700);
+    this.cfg.sys.chownDir(ws, SANDBOX_UID, 0o700);
+    const leaf = ensureDirChain(keep, key, 0o711);
+    this.cfg.sys.chownDir(leaf, SANDBOX_UID, 0o700);
+    this.cfg.sys.bindMount(leaf, ws);
+    inst.wsKeep = keyText;
+    this.cfg.log({ event: 'launcher.workspace-bound', inst: id });
+  }
+
+  /** Releases the persistent workspace binding before anything empties or unmounts the instance data. Throws when it cannot. */
+  private unbindWorkspace(id: string, inst: Inst | undefined): void {
+    if (inst?.wsKeep === undefined) return;
+    // Security review L: the mount point is a real directory (no link anywhere on the way) before umount resolves it.
+    if (!isRealDirChain(this.cfg.root, [id, 'data', WORKSPACE_DIR])) throw new LauncherError('internal', 'workspace mount point missing');
+    this.cfg.sys.umount(join(this.dir(id), 'data', WORKSPACE_DIR));
+    inst.wsKeep = undefined;
+  }
+
+  /**
+   * Security review L: an instance that gave its workspace binding up (a newer instance of the same identity took it) binds
+   * it again before it uses its workspace — never silently the empty tmpfs directory. Refuses while another holds it.
+   */
+  private ensureBound(id: string, inst: Inst): void {
+    if (this.cfg.workspaceKeep !== undefined && inst.mounted && inst.wsKeep === undefined) this.bindWorkspace(id, inst);
   }
 
   async create(p: CreateParams): Promise<{ quotaMiB: number; dataRetained: boolean }> {
@@ -1082,6 +1162,7 @@ export class Launcher {
     if (existing?.proc !== undefined) throw new LauncherError('exists', 'instance running');
     const fresh = existing?.mounted !== true;
     const inst = fresh ? this.allocate(p.id, p) : existing;
+    if (!fresh) this.ensureBound(p.id, inst);
     const e = inst.ident;
     if (e.tenantId !== p.tenantId || e.spaceId !== p.spaceId || e.memberId !== p.memberId || e.purpose !== p.purpose) throw new LauncherError('launch-invalid', 'identity of an instance cannot change');
     const dir = ensureDirChain(this.cfg.root, [p.id], 0o711);
@@ -1373,6 +1454,8 @@ export class Launcher {
     if (!this.unmountPackageOverlays(inst)) throw new LauncherError('sandbox-unavailable', 'package overlay still mounted');
     if (inst?.mounted === true) {
       this.clearOverlayWork(data);
+      // The persistent workspace is never emptied with the instance data: unbound first (a failure stops the removal).
+      this.unbindWorkspace(id, inst);
       await this.cfg.sys.fsops('empty', data, undefined, SANDBOX_UID);
       this.cfg.sys.umount(data);
       inst.mounted = false;
@@ -1468,6 +1551,11 @@ export class Launcher {
   async shutdownAll(): Promise<void> {
     for (const [id, inst] of this.instances) {
       await this.stopSandbox(id, inst).catch(() => undefined);
+      try {
+        this.unbindWorkspace(id, inst);
+      } catch {
+        // the container restart drops the binding anyway (the persistent workspace itself is untouched)
+      }
       if (inst.mounted) {
         try {
           this.cfg.sys.umount(join(this.dir(id), 'data'));

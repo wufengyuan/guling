@@ -186,7 +186,7 @@ function sameDir(d: Dir): void {
   }
 }
 
-function openDir(parent: Dir | undefined, name: string, rel: string): Dir {
+function openDir(parent: Dir | undefined, name: string, rel: string, missing = 'pack-path-invalid'): Dir {
   if (parent !== undefined) {
     hooks.beforeOpen?.(rel);
     sameDir(parent);
@@ -197,7 +197,7 @@ function openDir(parent: Dir | undefined, name: string, rel: string): Dir {
     fd = openSync(path, O_DIR);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    throw new PackError(code === 'ENOENT' ? 'pack-path-invalid' : 'pack-special-file', [rel || '.']);
+    throw new PackError(code === 'ENOENT' ? missing : 'pack-special-file', [rel || '.']);
   }
   const st = fstatSync(fd);
   if (!st.isDirectory()) {
@@ -254,7 +254,8 @@ export function walkPlugin(root: string, dir: string, shape: PackShape, limits: 
     let cur = openDir(undefined, root, '');
     opened.push(cur);
     for (const [i, s] of segs.entries()) {
-      cur = openDir(cur, s, segs.slice(0, i + 1).join('/'));
+      // A missing level of the draft directory itself is named as such (e.g. a workspace that did not survive a rebuild).
+      cur = openDir(cur, s, segs.slice(0, i + 1).join('/'), 'pack-dir-missing');
       opened.push(cur);
     }
     const top = cur;

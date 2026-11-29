@@ -24,6 +24,18 @@ describe('NFR-SEC-008 实例数据只在个人宿主（规格 040 AC9）', () =>
     }
   });
 
+  it('原型期工作区持久化：p1、p2、pn1 各自挂载自己的持久工作区卷，其他服务不挂载（2026-11-29）', () => {
+    for (const host of ['p1', 'p2', 'pn1']) {
+      const s = service(`runtime-dsh-${host}`);
+      expect(s, host).toMatch(/WORKSPACE_KEEP_DIR: \/var\/lib\/guling\/keep/);
+      expect(s.match(/^ {6}- ws-keep-[a-z0-9]+:[^\n]*$/gm), host).toEqual([`      - ws-keep-${host}:/var/lib/guling/keep`]);
+    }
+    const all = (servicesText.match(/^ {6}- ws-keep-[a-z0-9]+:/gm) ?? []).length;
+    expect(all).toBe(3);
+    // never the intake host
+    expect(service('runtime-dsh-pi')).not.toMatch(/ws-keep|WORKSPACE_KEEP_DIR/);
+  });
+
   it('REQ-EGR-005 包源只在个人网络地址上监听 8095，app 网络上不监听', () => {
     const s = service('package-source');
     const hosts = /PACKAGE_SOURCE_HOSTS: \$\{PACKAGE_SOURCE_HOSTS:-([^}]+)\}/.exec(s)![1]!.split(',');

@@ -46,6 +46,9 @@ export interface Calls {
   runsc: string[];
   statfs: string[];
   cgroupsRemoved: string[];
+  /** Workspace persistence: bind mounts, and the order of binds, unmounts and empties. */
+  binds: { source: string; target: string }[];
+  order: string[];
 }
 
 export interface Rig {
@@ -81,7 +84,7 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
   const bundles = join(dir, 'bundles');
   mkdirSync(root, { mode: 0o711 });
   mkdirSync(bundles, { mode: 0o700 });
-  const calls: Calls = { mounts: [], umounts: [], overlays: [], chown: [], fsops: [], runsc: [], statfs: [], cgroupsRemoved: [] };
+  const calls: Calls = { mounts: [], umounts: [], overlays: [], chown: [], fsops: [], runsc: [], statfs: [], cgroupsRemoved: [], binds: [], order: [] };
   const procs = new Map<string, ChildProcess>();
   const residue = { list: [] as string[], cgroups: new Set<string>() };
   const cgroupValues = new Map<string, Record<string, string>>();
@@ -89,7 +92,14 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
   const aux: Rig['aux'] = { run: async () => ({ code: 0, stdout: Buffer.from('{}'), timedOut: false }), specs: [] };
   const sys: LauncherSys = {
     mountTmpfs: (target) => void calls.mounts.push(target),
-    umount: (target) => void calls.umounts.push(target),
+    umount: (target) => {
+      calls.umounts.push(target);
+      calls.order.push(`umount ${target}`);
+    },
+    bindMount: (source, target) => {
+      calls.binds.push({ source, target });
+      calls.order.push(`bind ${target}`);
+    },
     mountOverlay: (lower, upper, work, target) => {
       calls.overlays.push({ lower, upper, work, target });
       // like the kernel: overlayfs leaves `<work>/work` behind with mode 000 (root-owned on a real host)
@@ -102,6 +112,7 @@ export function launcherRig(o: Partial<Omit<LauncherConfig, 'sys' | 'emit' | 'lo
     },
     fsops: async (op, path, arg, uid) => {
       calls.fsops.push({ op, path, uid });
+      if (op === 'empty') calls.order.push(`empty ${path}`);
       if (op === 'mkdirs') mkdirs(path, (arg ?? '').split(','));
       else if (op === 'empty') emptyDir(path);
       else if (op === 'placeholders') placeholders(path, JSON.parse(arg ?? '{}'));

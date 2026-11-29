@@ -9,8 +9,11 @@ import { lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-/** Deletes a tree without following any symbolic link: lstat + unlink / rmdir only (ADR-0045). */
-export function safeRemove(path: string): void {
+/**
+ * Deletes a tree without following any symbolic link: lstat + unlink / rmdir only (ADR-0045). With `dev`, a directory on
+ * another device (a mount point, e.g. a still-bound persistent workspace) is never entered: the removal fails instead.
+ */
+export function safeRemove(path: string, dev?: number): void {
   let st;
   try {
     st = lstatSync(path);
@@ -18,16 +21,17 @@ export function safeRemove(path: string): void {
     return;
   }
   if (st.isDirectory()) {
-    for (const name of readdirSync(path)) safeRemove(join(path, name));
+    if (dev !== undefined && st.dev !== dev) throw new Error('mount point below');
+    for (const name of readdirSync(path)) safeRemove(join(path, name), dev ?? st.dev);
     rmdirSync(path);
   } else unlinkSync(path);
 }
 
-/** Removes everything inside `dir` (never `dir` itself, never following links). */
+/** Removes everything inside `dir` (never `dir` itself, never following links, never crossing into another mount). */
 export function emptyDir(dir: string): void {
   const st = lstatSync(dir);
   if (!st.isDirectory()) throw new Error('not a directory');
-  for (const name of readdirSync(dir)) safeRemove(join(dir, name));
+  for (const name of readdirSync(dir)) safeRemove(join(dir, name), st.dev);
 }
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
