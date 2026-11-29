@@ -14,6 +14,7 @@ const seen: Record<string, unknown>[] = [];
 const seenHeaders: Record<string, unknown>[] = [];
 const usage: UsageRow[] = [];
 const audits: AuditEvent[] = [];
+const logs: Record<string, unknown>[] = [];
 let failBackend = false;
 let garbage = false;
 let backend: Server;
@@ -52,7 +53,7 @@ beforeAll(async () => {
     defaultLocal: { backend: 'sim', model: 'sim-orchestrator' },
     supervisor: testSupervisor(),
   });
-  gw = await listenGateway(svc, { sim: { url }, 'openai-compatible': { url } }, 0, '127.0.0.1');
+  gw = await listenGateway(svc, { sim: { url }, 'openai-compatible': { url } }, 0, '127.0.0.1', (e) => void logs.push(e));
 });
 afterAll(async () => {
   await gw.close();
@@ -135,6 +136,9 @@ describe('REQ-EGR-002 出域拒绝（规格 013 AC4）', () => {
       expect(r.status).toBe(502);
       expect(await r.text()).not.toContain('秘密内容');
       expect(usage.at(-1)).toMatchObject({ outcome: 'error' });
+      // The backend's status is logged for operators; its body (which echoes the request) never is.
+      expect(logs.at(-1)).toMatchObject({ event: 'model.backend-status', status: 500, backend: 'sim' });
+      expect(JSON.stringify(logs)).not.toContain('秘密内容');
     } finally {
       failBackend = false;
     }
