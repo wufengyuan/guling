@@ -710,8 +710,9 @@ export class DataPluginService {
           bindingsComplete: this.bindingsComplete(i, bindings), sandbox: this.sandboxOf(i, runtime),
           tools: confirmed.map((t) => {
             const rule = rules.get(`${t.server}/${t.tool}`) ?? null;
-            // A malformed rule shows as "no role" (the gateway refuses it the same way).
-            return { server: t.server, tool: t.tool, level: t.confirmed!.level, purposes: [...t.confirmed!.purposes], toolRoles: rule, effectiveRoles: toolEffectiveRoles(effectiveRoles(r.ceiling, r.roles), rule) ?? [] };
+            // A malformed rule (undefined) shows as "no role" (the gateway refuses it the same way); null stays "any role".
+            const eff = toolEffectiveRoles(effectiveRoles(r.ceiling, r.roles), rule);
+            return { server: t.server, tool: t.tool, level: t.confirmed!.level, purposes: [...t.confirmed!.purposes], toolRoles: rule, effectiveRoles: eff === undefined ? [] : eff };
           }),
           disabled: d !== undefined, disableId: d?.id ?? null, ceilingRoles: r.ceiling, roles: r.roles, effectiveRoles: effectiveRoles(r.ceiling, r.roles),
         });

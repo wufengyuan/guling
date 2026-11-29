@@ -43,7 +43,7 @@ describe('REQ-DP-003 工具角色规则（纯函数，规格 056 P1）', () => {
   });
 });
 
-function setup(over: { auditFails?: boolean; roleNames?: string[] } = {}) {
+function setup(over: { auditFails?: boolean; roleNames?: string[]; spaceCeiling?: string[] | null } = {}) {
   const rules = new Map<string, string[]>();
   const audits: unknown[] = [];
   const committed: unknown[] = [];
@@ -59,7 +59,7 @@ function setup(over: { auditFails?: boolean; roleNames?: string[] } = {}) {
       tools: async () => [confirmedRow('count_by_ward'), confirmedRow('list_ward_patients')],
       bindings: async () => [],
       runtime: async () => [],
-      spaceRolesOf: async () => new Map([[SPACE, { ceiling: ['doctor', 'nurse'], roles: null }]]),
+      spaceRolesOf: async () => new Map([[SPACE, { ceiling: over.spaceCeiling === undefined ? ['doctor', 'nurse'] : over.spaceCeiling, roles: null }]]),
     } as never,
     installs: async () => [install],
     runners: [], control: {} as never, supervisors: new Map(), credentialExists: async () => false, claimsKeys: async () => ({}), deploymentDenied: [],
@@ -132,5 +132,19 @@ describe('REQ-DP-003 设定工具角色（PUT，规格 056 P1）', () => {
       { server: 'synth', tool: 'count_by_ward', level: 'L1', purposes: ['clinical'], toolRoles: ['nurse'], effectiveRoles: ['nurse'] },
       { server: 'synth', tool: 'list_ward_patients', level: 'L1', purposes: ['clinical'], toolRoles: null, effectiveRoles: ['doctor', 'nurse'] },
     ]);
+  });
+
+  it('REQ-DP-003 空间不限角色且工具不另限时，生效角色为 null（不限），不显示为全部拒绝；格式不对的规则才为 []', async () => {
+    const { svc, rules } = setup({ spaceCeiling: null });
+    await svc.putToolRoles(admin, INSTALL, 'synth', 'count_by_ward', ['nurse']);
+    rules.set('synth/list_ward_patients', 'doctor' as never);
+    const [row] = await svc.forSpace(admin, SPACE);
+    expect((row as { tools: unknown[] }).tools).toEqual([
+      { server: 'synth', tool: 'count_by_ward', level: 'L1', purposes: ['clinical'], toolRoles: ['nurse'], effectiveRoles: ['nurse'] },
+      { server: 'synth', tool: 'list_ward_patients', level: 'L1', purposes: ['clinical'], toolRoles: 'doctor', effectiveRoles: [] },
+    ]);
+    rules.clear();
+    const [plain] = await svc.forSpace(admin, SPACE);
+    expect((plain as { tools: { effectiveRoles: unknown }[] }).tools.map((t) => t.effectiveRoles)).toEqual([null, null]);
   });
 });
