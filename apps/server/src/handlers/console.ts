@@ -1,10 +1,11 @@
 // Admin console endpoints (spec 007). Structure is validated by the OpenAPI schemas; semantics live in core.
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, cryptoSuiteInfo, type ForensicExportRequest, type ModelEntry, type SpaceConfig, type VerifyMode } from '@guling/core';
+import { authorize, cryptoSuiteInfo, type ForensicExportRequest, type ModelEntry, type ModelEntryView, type SpaceConfig, type VerifyMode } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
-const modelDto = (m: ModelEntry) => ({ name: m.name, backend: m.backend, backendModel: m.backendModel, egress: m.egress, keyRef: m.keyRef, updatedAt: m.updatedAt.toISOString() });
+// 2026-11-29: the reply cap in force and whether it was set are required by ModelEntry (internal.yaml).
+const modelDto = (m: ModelEntryView) => ({ name: m.name, backend: m.backend, backendModel: m.backendModel, egress: m.egress, keyRef: m.keyRef, maxOutputTokens: m.maxOutputTokens, maxOutputTokensSet: m.maxOutputTokensSet, updatedAt: m.updatedAt.toISOString() });
 
 export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
   const c = deps.console;
