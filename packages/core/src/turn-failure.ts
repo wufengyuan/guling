@@ -54,7 +54,8 @@ export const GATEWAY_TURN_MESSAGES: readonly string[] = [
 // (security review L1).
 const STATUS_THEN_REST = /(?:^|[\s:])[45]\d\d:? ([^\n]{1,2000})$/;
 function gatewayMessage(detail: string): string | undefined {
-  const rest = STATUS_THEN_REST.exec(detail)?.[1]?.trim();
+  // Only the end of the detail is read (bounded regex work on a long detail; security re-review).
+  const rest = STATUS_THEN_REST.exec(detail.slice(-4096))?.[1]?.trim();
   if (rest === undefined) return undefined;
   if (!rest.startsWith('{')) return rest;
   try {
