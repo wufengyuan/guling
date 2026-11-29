@@ -3,7 +3,7 @@ import { KernelProfile } from '@guling/kernel-port';
 import { DIALECTS, DshAdapter, compilePatches, dialectFor } from '../src/index.ts';
 
 const profile = KernelProfile.parse({
-  modelGateway: { baseUrl: 'http://model-gateway:8080/v1', apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'orch', contextWindow: 131072 }, { id: 'exec' }], defaultModel: 'orch' },
+  modelGateway: { baseUrl: 'http://model-gateway:8080/v1', apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'orch', contextWindow: 131072, maxTokens: 32768 }, { id: 'exec' }], defaultModel: 'orch' },
 });
 const dialect = dialectFor('0.2.2-rc.1')!;
 
@@ -32,7 +32,7 @@ describe('REQ-KER-005 DSH profile 编译', () => {
     expect(JSON.parse(provider)).toEqual([
       {
         id: 'llm-pi-ai',
-        config: { providers: { guling: { displayName: '古灵模型网关', apiKeyEnv: 'GULING_MODEL_KEY', api: 'openai-completions', baseURL: 'http://model-gateway:8080/v1', models: [{ id: 'orch', contextWindow: 131072 }, { id: 'exec' }] } } },
+        config: { providers: { guling: { displayName: '古灵模型网关', apiKeyEnv: 'GULING_MODEL_KEY', api: 'openai-completions', baseURL: 'http://model-gateway:8080/v1', models: [{ id: 'orch', contextWindow: 131072, maxTokens: 32768 }, { id: 'exec' }] } } },
       },
       { id: 'acp', config: { provider: 'guling', model: 'orch' } },
     ]);

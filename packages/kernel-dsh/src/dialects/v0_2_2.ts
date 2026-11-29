@@ -354,9 +354,11 @@ function providerLayer(profile: KernelProfile): PatchEntry[] {
             apiKeyEnv: gw.apiKeyEnv,
             api: 'openai-completions',
             baseURL: gw.baseUrl,
+            // `maxTokens` caps the reply DSH requests (`max_completion_tokens`); without it DSH asks for the rest of the context
+            // window, which providers with a lower output limit refuse (400, e.g. a 64k-output model behind a 128k window).
             // Spec 052: `input` names the model's modalities; DSH's ACP agent declares image prompts only for a default
             // model whose input includes `image` (T001: dsh-acp `supportsAcpImagePrompts`).
-            models: gw.models.map((m) => ({ id: m.id, ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}), ...(m.imageInput === true ? { input: ['text', 'image'] } : {}) })),
+            models: gw.models.map((m) => ({ id: m.id, ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}), ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}), ...(m.imageInput === true ? { input: ['text', 'image'] } : {}) })),
             ...(images ? IMAGE_REQUEST_BOUNDS : {}),
           },
         },

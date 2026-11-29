@@ -575,6 +575,12 @@ export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<strin
 
 /** Catalog model names (migration 0007). */
 const MODEL_NAME = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+/**
+ * Reply-token cap handed to the kernel for every catalog model. Without one the kernel may ask for the rest of the 128 Ki
+ * window, which models with a lower output limit refuse with 400 (2026-11-29, claude-haiku-4-5; details in
+ * kernel-surface.md row 3). 32 Ki fits the providers in use; a per-backend limit is a to-do (some endpoints allow 8 Ki).
+ */
+const MODEL_MAX_REPLY_TOKENS = 32_768;
 
 export const SERVER_KID = 'server';
 export const DATA_PLANE_KID = 'data-plane';
@@ -809,7 +815,7 @@ export function composeServices(
     // Spec 052: a model accepts images when its catalog row's backend is declared `imageInput` in MODEL_BACKENDS_FILE.
     const imageInput = (id: string) => executorBackends.get(rows.get(id)?.backend ?? '')?.imageInput === true;
     return KernelProfile.parse({
-      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072, ...(imageInput(id) ? { imageInput: true } : {}) })), defaultModel: orchestrator },
+      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072, maxTokens: MODEL_MAX_REPLY_TOKENS, ...(imageInput(id) ? { imageInput: true } : {}) })), defaultModel: orchestrator },
     });
   };
   const kernelVersionFor = async (tenantId: string, spaceId: string) => {
@@ -1040,7 +1046,7 @@ export function composeServices(
       // Design revision 1: the pool instance's profile lists only the execution model, as its default.
       executorProfile: async (_tenantId, _spaceId, model) => {
         if (model !== DEFAULT_MODEL && !MODEL_NAME.test(model)) throw new DomainError('invalid', '空间的模型路由无效');
-        return KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: model, contextWindow: 131072 }], defaultModel: model } });
+        return KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: model, contextWindow: 131072, maxTokens: MODEL_MAX_REPLY_TOKENS }], defaultModel: model } });
       },
       catalog: catalogRows,
       backends: executorBackends,

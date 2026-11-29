@@ -295,3 +295,27 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
     }
   });
 });
+
+describe(`DSH ${VERSION} 回复长度上限`, () => {
+  it('REQ-MOD-001 profile 的 maxTokens 限定请求的 max_completion_tokens（缺省时为上下文余量，超出部分模型的输出上限）', async () => {
+    const sim = await startSimModel();
+    try {
+      const rootDir = tempRoot('max-tokens');
+      const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator', contextWindow: 131072, maxTokens: 32768 }], defaultModel: 'sim-orchestrator' } });
+      const adapter = newAdapter();
+      const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: 'max-tokens-1', profile }), { GULING_MODEL_KEY: 'k' }), { rootDir, secrets: {}, ...policy });
+      const driver = await adapter.connect(channel, profile);
+      const ws = join(rootDir, 'ws', 'u');
+      mkdirSync(ws, { recursive: true });
+      const s = await driver.openSession({ workingDirectory: ws, toolMounts: [] });
+      const before = sim.requests.length;
+      await driver.prompt(s.sessionId, '[[say:max-tokens]]');
+      const asked = sim.requests.slice(before).map((r) => (r.body as { max_completion_tokens?: number; max_tokens?: number }).max_completion_tokens ?? (r.body as { max_tokens?: number }).max_tokens);
+      expect(asked.length).toBeGreaterThan(0);
+      for (const n of asked) expect(n).toBeLessThanOrEqual(32768);
+      await driver.shutdown();
+    } finally {
+      await sim.close();
+    }
+  });
+});
