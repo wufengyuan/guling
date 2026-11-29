@@ -1170,7 +1170,7 @@ export class SessionService {
     if (this.announcedTrials.size >= 1024 && !this.announcedTrials.has(instanceId)) this.announcedTrials.delete(this.announcedTrials.keys().next().value!);
     this.announcedTrials.set(instanceId, seen);
     const names = fresh.slice(0, 8).map((x) => `${x.root.name}@${x.root.version}`).join('、');
-    const text = `[古灵试用] 创作实例已重建并加载试用插件：${names}。请只用插件管理工具的只读插件列表（list_plugins）查看这些插件的加载状态（fiberPhase 应为 active，且没有 diagnostic），并确认它们的工具出现在你的工具列表中；不要自行调用这些工具。用中文简短告诉用户结果：加载成功时列出可用的工具并询问用户是否要试用；加载失败时说明 diagnostic，并提出修改方案。之后每次修改插件文件，都再用同样的安装操作安装同一目录，古灵会自动重新打包、扫描并重建试用（右侧"开始"页的磁贴随之更新）。`;
+    const text = `[古灵试用] 创作实例已重建并加载试用插件：${names}。请只用插件管理工具的只读插件列表（list_plugins）查看这些插件的加载状态（fiberPhase 应为 active，且没有 diagnostic），并确认它们的工具出现在你的工具列表中；不要自行调用这些工具。用中文简短告诉用户结果：加载成功时列出可用的工具并询问用户是否要试用；加载失败时说明 diagnostic，并提出修改方案。之后每次修改插件文件，都再用同样的安装操作安装同一目录，古灵会自动重新打包、扫描并重建试用（右侧"开始"页的磁贴随之更新）；安装请求显示为被拒绝是预期的，用户不需要在界面上批准任何请求，不要让用户去批准。`;
     void this.deliver(tenantId, sessionId, text, 'approval').catch(() => undefined);
   }
 

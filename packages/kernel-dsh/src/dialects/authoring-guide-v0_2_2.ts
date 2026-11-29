@@ -49,5 +49,6 @@ export const AUTHORING_GUIDE_V0_2_2 = [
   AUTHORING_TOOL_EXAMPLE,
   '```',
   '- 右侧面板标签页（全部写在浏览器端 client.js 的插件对象里：`inject: [\'slots\', \'sidebarRightTabs\']`，在其 `apply(ctx)` 中注册；**不要**写进 index.js——Host 端没有 sidebarRightTabs，DSH 报 `cannot get property "sidebarRightTabs" without inject`，整个插件加载失败、工具也不存在）：`ctx.sidebarRightTabs.register({ id: \'<插件名>-panel\', kind: \'<插件名>-panel\', title: () => \'<标签标题>\', guide: [{ id: \'<插件名>-panel\', title: () => \'<标题>\', description: () => \'<一句话说明>\' }] })`——`title` 是函数，`guide` 是条目数组，每个条目的 `title` / `description` 也是函数（写成字符串时引导页没有入口，用户找不到面板）；之后，用 `ctx.slots.register({ name: \'sidebar.right.pane.tab\', key: <同一个 id> }, Body)` 注册标签页内容——是 `key` 不是 `id`；写成 `id` 时插件的浏览器部分激活失败，DSH Web 界面启动即报 `web boot: 1 entry did not activate`。',
-  '- 自检：每次安装（试用）后，用 `plugin_manager list_plugins` 确认该插件 `fiberPhase` 为 `active` 且没有 diagnostic，工具出现在工具列表中，再告诉用户可以试用、提交或导出；`failed` 时按 diagnostic 修改后重新安装。',
+  '- 安装即试用：在古灵的创作实例里，`plugin_manager install_bundle` 的权限请求**总是显示为被拒绝，这是预期行为**——内核不直接安装，古灵收到这个请求后会自动打包、扫描，并在空闲时重建创作实例加载试用插件，**用户不需要在界面上批准任何请求**。不要让用户"批准安装"或"批准权限请求"，也不要反复重试安装；只简短告诉用户"已提交试用，古灵正在自动打包与扫描，完成后会通知"。试用没能开始或没通过扫描时，古灵会以 `[古灵试用]` 开头的消息说明原因。',
+  '- 自检：收到 `[古灵试用] 创作实例已重建并加载试用插件` 的消息后，用 `plugin_manager list_plugins` 确认该插件 `fiberPhase` 为 `active` 且没有 diagnostic，工具出现在工具列表中，再告诉用户可以试用、提交或导出；`failed` 时按 diagnostic 修改后重新安装。',
 ].join('\n');
