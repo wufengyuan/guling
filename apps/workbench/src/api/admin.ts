@@ -54,7 +54,8 @@ export const admin = {
   putSpaceMember: (spaceId: string, memberId: string, roles: string[]) => request<unknown>('PUT', `/api/admin/spaces/${enc(spaceId)}/members/${enc(memberId)}`, { roles }),
   spaceConfig: (id: string) => request<SpaceConfigVersion>('GET', `/api/admin/spaces/${enc(id)}/config`),
   putSpaceConfig: (id: string, revision: number, config: SpaceConfig) => request<SpaceConfigVersion>('PUT', `/api/admin/spaces/${enc(id)}/config`, { revision, config }),
-  setSpaceKernel: (id: string, kernelVersion: string) => request<Space>('PUT', `/api/admin/spaces/${enc(id)}/kernel`, { kernelVersion }),
+  /** `null`: follow the production version again. */
+  setSpaceKernel: (id: string, kernelVersion: string | null) => request<Space>('PUT', `/api/admin/spaces/${enc(id)}/kernel`, { kernelVersion }),
   kernels: () => request<KernelVersions>('GET', '/api/admin/kernels'),
   models: () => request<ModelEntry[]>('GET', '/api/admin/models'),
   /** Spec 022 AC1: the deployment's backends (names and egress only). */

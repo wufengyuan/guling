@@ -42,8 +42,9 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
     },
     setSpaceKernel: async (req) => {
       const { principal } = requireCtx(req);
-      const version = (req.body as { kernelVersion: string }).kernelVersion;
-      deps.sessions.assertKernelVersion(principal, version);
+      // null: back to following the production version (only a pinned version is checked against the registry).
+      const version = (req.body as { kernelVersion: string | null }).kernelVersion;
+      if (version !== null) deps.sessions.assertKernelVersion(principal, version);
       const space = await t.setSpaceKernel(principal, (req.params as Params).spaceId, version);
       await deps.runtime.reconcileTenantRoutes(principal.tenantId);
       return spaceDto(space);

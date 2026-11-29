@@ -33,7 +33,12 @@ class MemoryTenancy implements TenancyRepo {
   async listSpaces() { return [...this.spaces.values()]; }
   async createSpace(tenantId: string, name: string) { const s: Space = { id: `s-${this.spaces.size + 1}`, tenantId, name, status: 'active', configRevision: 1 }; this.spaces.set(s.id, s); return s; }
   async setSpaceStatus(_t: string, id: string, status: 'active' | 'disabled') { const s = this.spaces.get(id); if (s) s.status = status; return s; }
-  async setSpaceKernel(_t: string, id: string, v: string) { const s = this.spaces.get(id); if (s) s.kernelVersion = v; return s; }
+  async setSpaceKernel(_t: string, id: string, v: string | null) {
+    const s = this.spaces.get(id);
+    if (s && v === null) delete s.kernelVersion;
+    else if (s) s.kernelVersion = v!;
+    return s;
+  }
   async spaceAccessOf(_t: string, memberId: string) {
     const roles = new Map<string, string[]>();
     for (const [k, v] of this.roles) { const [s, m] = k.split('/'); if (m === memberId) roles.set(s!, v); }
@@ -54,6 +59,14 @@ const setup = () => {
 };
 
 describe('REQ-TEN-001 / REQ-TEN-002 租户管理用例', () => {
+  it('REQ-SES-008 固定的内核版本可以改回跟随生产版本（null），审计记 after: null', async () => {
+    const { svc, admin, events } = setup();
+    const s = await svc.createSpace(admin, 'cardio');
+    expect((await svc.setSpaceKernel(admin, s.id, '0.9.0')).kernelVersion).toBe('0.9.0');
+    expect((await svc.setSpaceKernel(admin, s.id, null)).kernelVersion).toBeUndefined();
+    expect(events.filter((e) => e.type === 'space.kernel').at(-1)).toMatchObject({ after: null });
+  });
+
   it('disabling a member revokes all of their web sessions and kernel credentials (AC4c)', async () => {
     const { svc, admin, sessionStore, credStore, events } = setup();
     const m = await svc.createMember(admin, { login: 'bob', displayName: 'Bob', password: 'long enough pw' });

@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Drawer, Form, Input, InputNumber, Radio, Selec
 import { useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import { admin, type Space as SpaceDto, type SpaceConfig } from '../api/admin.ts';
-import { ROLE_TEXT, STATUS_TEXT, attempt } from './shared.tsx';
+import { ROLE_TEXT, STATUS_TEXT, attempt, kernelChoice } from './shared.tsx';
 import { zh } from '../i18n/zh.ts';
 
 /** Spec 007 AC4: versioned configuration; a stale revision is a 409 that asks for a refresh. */
@@ -250,16 +250,19 @@ export function SpacesPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSp
                 { title: '配置版本', dataIndex: 'configRevision' },
                 {
                   title: '内核版本',
-                  render: (_: unknown, s: SpaceDto) => (
-                    <Select
-                      size="small"
-                      aria-label={`${s.name} 的内核版本`}
-                      style={{ minWidth: 150 }}
-                      value={s.kernelVersion ?? kernels.data?.production}
-                      options={(kernels.data?.versions ?? []).map((v) => ({ value: v, label: v === kernels.data?.production ? `${v}（生产）` : v }))}
-                      onChange={(v: string) => void attempt(() => admin.setSpaceKernel(s.id, v)).then(refresh)}
-                    />
-                  ),
+                  render: (_: unknown, s: SpaceDto) => {
+                    const k = kernelChoice(s.kernelVersion, kernels.data?.versions ?? [], kernels.data?.production);
+                    return (
+                      <Select
+                        size="small"
+                        aria-label={`${s.name} 的内核版本`}
+                        style={{ minWidth: 190 }}
+                        value={k.value}
+                        options={k.options}
+                        onChange={(v: string) => void attempt(() => admin.setSpaceKernel(s.id, k.toApi(v))).then(refresh)}
+                      />
+                    );
+                  },
                 },
               ]
             : []),

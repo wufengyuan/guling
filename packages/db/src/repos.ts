@@ -231,10 +231,11 @@ export class PgTenancyRepo implements TenancyRepo {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`update spaces set status = $2 where id = $1 returning ${SPACE_COLS}`, [spaceId, status]));
     return rows[0] && toSpace(rows[0]);
   }
-  async setSpaceKernel(tenantId: string, spaceId: string, kernelVersion: string): Promise<Space | undefined> {
+  async setSpaceKernel(tenantId: string, spaceId: string, kernelVersion: string | null): Promise<Space | undefined> {
+    // null removes the reserved key: the space follows the production version again.
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<SpaceRow>(
-        `update spaces set config = jsonb_set(config, '{kernelVersion}', to_jsonb($2::text)), config_revision = config_revision + 1 where id = $1 returning ${SPACE_COLS}`,
+        `update spaces set config = case when $2::text is null then config - 'kernelVersion' else jsonb_set(config, '{kernelVersion}', to_jsonb($2::text)) end, config_revision = config_revision + 1 where id = $1 returning ${SPACE_COLS}`,
         [spaceId, kernelVersion],
       ),
     );

@@ -207,4 +207,18 @@ describe('规格 056 包 A 控制台外壳与治理页', () => {
     await waitFor(() => expect(within(profile).getByText('有内容（9 字）', { exact: false })).toBeTruthy());
     expect(within(profile).getByText('local-qwen（缺省）')).toBeTruthy();
   });
+
+  it('REQ-KER-008 运行时与版本：固定了版本的空间可以改回跟随生产版本', async () => {
+    const calls = mockApi({
+      'GET /api/admin/runtime': { body: { ...RUNTIME, spaces: [{ ...RUNTIME.spaces[0], kernelVersion: '0.9.0', pinned: true }] } },
+      [`PUT /api/admin/spaces/${SPACE}/kernel`]: { body: { id: SPACE, name: '心内科', status: 'active', configRevision: 3 } },
+      'GET /api/admin/spaces/33333333-3333-4333-8333-333333333333/kernel-profile': { status: 404, body: { error: { code: 'not_found', message: 'x' } } },
+    });
+    renderWith(<RuntimePage isAdmin ownedSpaces={[]} />);
+    const combo = await within(await screen.findByTestId('runtime-spaces')).findByRole('combobox', { name: '心内科 内核版本' });
+    await userEvent.click(combo);
+    await userEvent.click(await screen.findByTitle('跟随生产版本（1.0.0）'));
+    await waitFor(() => expect(calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/kernel`)?.body).toEqual({ kernelVersion: null }));
+  });
 });
+

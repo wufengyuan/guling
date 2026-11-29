@@ -276,11 +276,25 @@ describe('REQ-TEN-004 AC3 空间', () => {
     await userEvent.click(screen.getByRole('button', { name: '停用' }));
     await waitFor(() => expect(calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/status`)?.body).toEqual({ status: 'disabled' }));
     await userEvent.click(screen.getByRole('combobox', { name: '心内科 的内核版本' }));
-    const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
-    expect(options).toEqual(['0.2.2-rc.1', '0.2.2-rc.2']); // the a11y listbox carries values
+    // "跟随生产版本" first, then exactly the available versions.
+    expect((await screen.findAllByTitle('跟随生产版本（0.2.2-rc.1）')).length).toBeGreaterThan(0);
+    expect(document.querySelectorAll('.ant-select-item-option')).toHaveLength(3);
     expect((await screen.findAllByTitle('0.2.2-rc.1（生产）')).length).toBeGreaterThan(0);
     await userEvent.click(await screen.findByTitle('0.2.2-rc.2'));
     await waitFor(() => expect(calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/kernel`)?.body).toEqual({ kernelVersion: '0.2.2-rc.2' }));
+  });
+
+  it('a pinned space can go back to following the production version (null)', async () => {
+    const pinned = [{ ...spaces[0], kernelVersion: '0.2.2-rc.2' }];
+    const calls = mockApi({
+      'GET /api/admin/spaces': { body: pinned },
+      'GET /api/admin/kernels': { body: { production: '0.2.2-rc.1', versions: ['0.2.2-rc.1', '0.2.2-rc.2'] } },
+      [`PUT /api/admin/spaces/${SPACE}/kernel`]: { body: spaces[0] },
+    });
+    renderWith(<SpacesPage isAdmin ownedSpaces={[]} />);
+    await userEvent.click(await screen.findByRole('combobox', { name: '心内科 的内核版本' }));
+    await userEvent.click(await screen.findByTitle('跟随生产版本（0.2.2-rc.1）'));
+    await waitFor(() => expect(calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/kernel`)?.body).toEqual({ kernelVersion: null }));
   });
 
   it('shows space members by name and lets the tenant admin add a member', async () => {

@@ -613,7 +613,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 设置空间使用的内核版本（灰度升级入口）；只接受支持矩阵中且已配置运行时的版本。旧路由键实例转为 draining。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
+        /** @description 设置空间使用的内核版本（灰度升级入口）；只接受支持矩阵中且已配置运行时的版本。`kernelVersion` 为 null 时取消固定，空间恢复为跟随生产版本（2026-11-29）。旧路由键实例转为 draining。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         put: operations["setSpaceKernel"];
         post?: never;
         delete?: never;
@@ -4886,7 +4886,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    kernelVersion: string;
+                    /** @description 内核版本；null 为跟随生产版本 */
+                    kernelVersion: string | null;
                 };
             };
         };

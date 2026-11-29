@@ -67,7 +67,8 @@ export interface TenancyRepo {
   listSpaces(tenantId: string): Promise<Space[]>;
   createSpace(tenantId: string, name: string): Promise<Space>;
   setSpaceStatus(tenantId: string, spaceId: string, status: Status): Promise<Space | undefined>;
-  setSpaceKernel(tenantId: string, spaceId: string, kernelVersion: string): Promise<Space | undefined>;
+  /** `null` removes the pin: the space follows the production version again. */
+  setSpaceKernel(tenantId: string, spaceId: string, kernelVersion: string | null): Promise<Space | undefined>;
   /**
    * Spaces the member can use (spec 017): `roles` = member roles ∪ roles of valid grants (by database time),
    * `memberships` = spaces with a `space_members` row, `grants` = valid grants by space.
@@ -354,8 +355,8 @@ export class TenancyService {
     });
   }
 
-  /** Caller validates the version against the kernel registry (SessionService.assertKernelVersion). */
-  async setSpaceKernel(p: Principal, spaceId: string, kernelVersion: string): Promise<Space> {
+  /** Caller validates a version against the kernel registry (SessionService.assertKernelVersion); `null` follows production. */
+  async setSpaceKernel(p: Principal, spaceId: string, kernelVersion: string | null): Promise<Space> {
     authorize(p, 'space.kernel');
     return this.tx.inTenant(p.tenantId, async () => {
       const before = await this.repo.getSpace(p.tenantId, spaceId);

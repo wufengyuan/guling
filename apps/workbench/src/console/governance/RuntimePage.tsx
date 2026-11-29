@@ -9,7 +9,7 @@ import { admin } from '../../api/admin.ts';
 import { governanceApi, type RuntimeOverview } from '../../api/governance.ts';
 import { displayText } from '../../text/invisible.ts';
 import { InstancesPage } from '../InstancesPage.tsx';
-import { attempt } from '../shared.tsx';
+import { attempt, kernelChoice } from '../shared.tsx';
 import { ReadError, useManagedSpaces } from './common.tsx';
 
 /** Chinese labels of KernelCapabilities names (unknown names are shown as they are). */
@@ -43,7 +43,7 @@ function Versions({ canSwitch }: { canSwitch: boolean }) {
   const v: RuntimeOverview | undefined = q.data;
   if (v === undefined) return null;
   const names = [...new Set(v.versions.flatMap((x) => x.capabilities.map((c) => c.name)))];
-  const switchTo = (spaceId: string, kernelVersion: string) =>
+  const switchTo = (spaceId: string, kernelVersion: string | null) =>
     void attempt(() => admin.setSpaceKernel(spaceId, kernelVersion)).then(() => {
       void qc.invalidateQueries({ queryKey: ['governance', 'runtime'] });
       void qc.invalidateQueries({ queryKey: ['governance', 'kernel-profile'] });
@@ -78,16 +78,19 @@ function Versions({ canSwitch }: { canSwitch: boolean }) {
           { title: '空间', dataIndex: 'spaceName', render: (n: string) => displayText(n) },
           {
             title: '内核版本', key: 'kernel',
-            render: (_: unknown, s: RuntimeOverview['spaces'][number]) => (canSwitch && s.status === 'active' ? (
-              <Select
-                size="small"
-                style={{ width: 180 }}
-                value={s.kernelVersion}
-                aria-label={`${s.spaceName} 内核版本`}
-                onChange={(ver: string) => switchTo(s.spaceId, ver)}
-                options={v.versions.map((x) => ({ value: x.version, label: x.production ? `${x.version}（生产）` : x.version }))}
-              />
-            ) : <>{s.kernelVersion}{s.pinned ? null : <Typography.Text type="secondary">（随生产版本）</Typography.Text>}</>),
+            render: (_: unknown, s: RuntimeOverview['spaces'][number]) => {
+              const k = kernelChoice(s.pinned ? s.kernelVersion : null, v.versions.map((x) => x.version), v.versions.find((x) => x.production)?.version);
+              return canSwitch && s.status === 'active' ? (
+                <Select
+                  size="small"
+                  style={{ width: 220 }}
+                  value={k.value}
+                  aria-label={`${s.spaceName} 内核版本`}
+                  onChange={(ver: string) => switchTo(s.spaceId, k.toApi(ver))}
+                  options={k.options}
+                />
+              ) : <>{s.kernelVersion}{s.pinned ? null : <Typography.Text type="secondary">（随生产版本）</Typography.Text>}</>;
+            },
           },
           { title: '运行中的个人实例', dataIndex: 'personalInstances' },
         ]}
