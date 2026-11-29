@@ -12,7 +12,7 @@ const cloud: ResolvedRoute = { model: 'cloud-a', backend: 'cloud', backendModel:
 const cloud2: ResolvedRoute = { ...cloud, backend: 'cloud2' };
 const local: ResolvedRoute = { model: 'local-a', backend: 'sim', backendModel: 'x', egress: false, rerouted: false, keyRef: null };
 
-function setup(o: { supervisorFails?: boolean; noSupervisor?: boolean; auditFails?: boolean; supervisor?: ConstructorParameters<typeof ModelGatewayService>[0]['supervisor'] } = {}) {
+function setup(o: { supervisorFails?: boolean; noSupervisor?: boolean; auditFails?: boolean; supervisor?: ConstructorParameters<typeof ModelGatewayService>[0]['supervisor']; egressDeadlineMs?: number } = {}) {
   const audits: AuditEvent[] = [];
   const sup = scriptedSupervisor({ fail: o.supervisorFails === true });
   const svc = new ModelGatewayService({
@@ -28,6 +28,7 @@ function setup(o: { supervisorFails?: boolean; noSupervisor?: boolean; auditFail
     formats: compileFormats([{ name: 'synth-mrn', pattern: 'SYN\\d{8}' }]),
     backends: new Map([['sim', { egress: false, auth: 'none', kind: 'sim' }], ['cloud', { egress: true, auth: 'none', kind: 'openai-compatible' }], ['cloud2', { egress: true, auth: 'none', kind: 'openai-compatible' }]]),
     defaultLocal: { backend: 'sim', model: 'x' },
+    ...(o.egressDeadlineMs === undefined ? {} : { egressDeadlineMs: o.egressDeadlineMs }),
     ...(o.noSupervisor === true ? {} : { supervisor: o.supervisor ?? sup.supervisor }),
   });
   return { svc, audits, sup };
@@ -36,6 +37,53 @@ const chat = (...messages: Record<string, unknown>[]) => ({ model: 'cloud-a', me
 const user = (content: string) => ({ role: 'user', content });
 
 describe('REQ-EGR-003 出域复核（规格 022 AC4）', () => {
+  it('REQ-EGR-003 冷缓存（网关刚重启）：并发请求的相同单元只复核一次，后到的请求等待而不是因预估被拒', async () => {
+    // A slow supervisor with a pessimistic estimate: the second concurrent request queueing the same units again would
+    // exceed its deadline at admission (`estimate`).
+    const sup = scriptedSupervisor({ delayMs: 60, initialServiceMs: 400 });
+    const { svc } = setup({ supervisor: sup.supervisor, egressDeadlineMs: 1000 });
+    const body = chat({ role: 'system', content: '系统提示'.repeat(300) }, { role: 'system', content: '工具说明'.repeat(300) }, user('第一轮'));
+    const [a, b] = await Promise.all([svc.checkEgress(auth, cloud, body), svc.checkEgress(auth, cloud, body)]);
+    expect(a.forward).toBeDefined();
+    expect(b.forward).toBeDefined();
+    // Each unit reached the supervisor once.
+    expect(sup.seen.filter((u) => u === '系统提示'.repeat(300))).toHaveLength(1);
+    expect(sup.seen.filter((u) => u === '第一轮')).toHaveLength(1);
+  });
+
+  it('REQ-EGR-003 冷缓存：不可缓存的结论（同批有注入）不交给并发等待方；别的实例不共享在途复核', async () => {
+    const sup = scriptedSupervisor({ delayMs: 20 });
+    const { svc } = setup({ supervisor: sup.supervisor });
+    const body = chat(user('工具结果 [[sv:inject]]'), user('同批的另一段'));
+    await Promise.all([svc.checkEgress(auth, cloud, body), svc.checkEgress(auth, cloud, body)]);
+    // The waiter got no verdict from the injected batch and reviewed the units itself.
+    expect(sup.seen.filter((u) => u === '同批的另一段')).toHaveLength(2);
+    const sup2 = scriptedSupervisor({ delayMs: 20 });
+    const s2 = setup({ supervisor: sup2.supervisor });
+    const other: GatewayAuth = { ...auth, instanceId: 'g22222222-abcdef01-a1b2c3' };
+    await Promise.all([s2.svc.checkEgress(auth, cloud, chat(user('两个实例的同一段'))), s2.svc.checkEgress(other, cloud, chat(user('两个实例的同一段')))]);
+    expect(sup2.seen.filter((u) => u === '两个实例的同一段')).toHaveLength(2);
+  });
+
+  it('REQ-EGR-003 冷缓存：等待的复核失败时自己再复核一次；真正的复核失败仍然拒绝', async () => {
+    let failFirst = true;
+    const sup = scriptedSupervisor({ failWhen: () => {
+      const f = failFirst;
+      failFirst = false;
+      return f;
+    } });
+    const { svc } = setup({ supervisor: sup.supervisor });
+    const body = chat(user('一段普通文字'));
+    const [a, b] = await Promise.allSettled([svc.checkEgress(auth, cloud, body), svc.checkEgress(auth, cloud, body)]);
+    // The first request's own review failed: refused (fail closed). The second awaited it, then reviewed once itself.
+    expect(a).toMatchObject({ status: 'rejected', reason: { code: 'egress_review_failed' } });
+    expect(b.status).toBe('fulfilled');
+    // A supervisor that keeps failing: still refused after the single retry.
+    const down = setup({ supervisorFails: true });
+    const r = await Promise.allSettled([down.svc.checkEgress(auth, cloud, body), down.svc.checkEgress(auth, cloud, body)]);
+    expect(r.map((x) => x.status)).toEqual(['rejected', 'rejected']);
+  });
+
   it('REQ-EGR-003 管线顺序、规则命中不调用监督', async () => {
     const { svc, sup, audits } = setup();
     await expect(svc.checkEgress(auth, cloud, chat(user('病历号 SYN12345678')))).rejects.toMatchObject({ status: 403, code: 'egress_denied', rules: ['synth-mrn'] });

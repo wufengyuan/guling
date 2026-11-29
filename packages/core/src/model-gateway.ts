@@ -353,6 +353,9 @@ const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
       reject(e instanceof Error ? e : new Error('lookup failed'));
     });
   });
+/** Resolves when `p` settles or after `ms`, whichever comes first (never rejects). */
+const settledWithin = (p: Promise<unknown>, ms: number): Promise<void> => withTimeout(p, ms).then(() => undefined, () => undefined);
+type ReviewVerdict = { injection: boolean; identifiers: boolean };
 /** Spec 054: how the gateway treats every tenant provider backend. */
 const TENANT_PROVIDER_BACKEND = { egress: true, auth: 'tenant' as const, kind: 'openai-compatible' as const };
 const refuse = (reason?: string) => new GatewayError(401, 'invalid_credential', '模型凭据无效', undefined, reason);
@@ -424,6 +427,8 @@ export class ModelGatewayService {
   readonly ruleCache: ScopedCache<TextHits>;
   readonly reviewCache: ScopedCache<{ injection: boolean; identifiers: boolean }>;
   readonly originCache: ScopedCache<Origin>;
+  /** Supervisor reviews in progress per (instance scope, unit digest): concurrent requests await instead of re-queueing. */
+  private readonly reviewInflight = new Map<string, { tenantId: string; done: Promise<ReviewVerdict | undefined> }>();
   private readonly aliases: EgressAliases;
 
   constructor(deps: ModelGatewayService['deps']) {
@@ -728,6 +733,88 @@ export class ModelGatewayService {
   }
 
   /**
+   * Supervisor review of the uncached units (2026-11-29: first turn refused right after a gateway restart). With an empty
+   * cache, concurrent requests of one instance carry the same units (system prompt, tool definitions) and each queued
+   * all of them, so the later ones were refused at admission (`estimate`) and only a resend, after the first had filled
+   * the cache, went through. Now a unit another request of the same scope is already reviewing is awaited instead of
+   * queued again, and the review is retried once — within the same deadline — when the first attempt failed only
+   * because of other work: an admission refusal (`estimate` / `share`) while other reviews of this tenant were running,
+   * or an awaited review of another request that failed. Every other failure, and a second one, throws ReviewFailed
+   * (the caller refuses: fail closed). Verdicts in unit order.
+   */
+  private async reviewUncached(tenantId: string, scope: string, units: string[], deadline: number): Promise<ReviewVerdict[]> {
+    const supervisor = this.deps.supervisor;
+    if (supervisor === undefined) throw new ReviewFailed('backend');
+    const got = new Map<string, ReviewVerdict>();
+    const all = () => (units.every((u) => got.has(u)) ? units.map((u) => got.get(u)!) : undefined);
+    for (let round = 0; ; round++) {
+      const pending = [...new Set(units)].filter((u) => {
+        if (got.has(u)) return false;
+        const hit = this.reviewCache.get(scope, u);
+        if (hit !== undefined) got.set(u, hit);
+        return hit === undefined;
+      });
+      const before = all();
+      if (before !== undefined) return before;
+      const others = [...this.reviewInflight.values()].filter((f) => f.tenantId === tenantId).map((f) => f.done);
+      const failure = await this.reviewRound(supervisor, tenantId, scope, pending, deadline, got);
+      const after = all();
+      if (after !== undefined) return after;
+      const left = deadline - this.now();
+      const otherWork = failure === undefined || ((failure.reason === 'estimate' || failure.reason === 'share') && others.length > 0);
+      if (round > 0 || !otherWork || left <= 0) throw failure ?? new ReviewFailed(left <= 0 ? 'deadline' : 'backend');
+      await settledWithin(Promise.allSettled(others), left);
+    }
+  }
+
+  /** One attempt: own units to the supervisor, units in flight elsewhere awaited (bounded by the deadline). */
+  private async reviewRound(supervisor: NonNullable<ModelGatewayService['deps']['supervisor']>, tenantId: string, scope: string, pending: string[], deadline: number, got: Map<string, ReviewVerdict>): Promise<ReviewFailed | undefined> {
+    const mine: string[] = [];
+    const keys: string[] = [];
+    const settle: ((v: ReviewVerdict | undefined) => void)[] = [];
+    const waits: Promise<void>[] = [];
+    // Keys first: nothing is registered unless every key could be computed (security review L2).
+    const digests = pending.map((u) => `${scope}\n${this.reviewCache.key(u)}`);
+    for (const [i, u] of pending.entries()) {
+      const key = digests[i]!;
+      const inflight = this.reviewInflight.get(key);
+      if (inflight !== undefined) {
+        waits.push(inflight.done.then((v) => void (v !== undefined && got.set(u, v))));
+        continue;
+      }
+      const { promise: done, resolve } = Promise.withResolvers<ReviewVerdict | undefined>();
+      this.reviewInflight.set(key, { tenantId, done });
+      mine.push(u);
+      keys.push(key);
+      settle.push(resolve);
+    }
+    let failure: ReviewFailed | undefined;
+    if (mine.length > 0) {
+      try {
+        const verdicts = await supervisor.review(tenantId, mine, deadline);
+        if (verdicts.length !== mine.length) throw new ReviewFailed('malformed');
+        verdicts.forEach((v, i) => {
+          const r = { injection: v.injection, identifiers: v.identifiers };
+          if (v.cacheable) this.reviewCache.set(scope, mine[i]!, r);
+          got.set(mine[i]!, r);
+          // Security review M1: a verdict from a batch with an injection flag holds for this request only (M4), so
+          // waiters get none and review the unit themselves in their retry.
+          if (v.cacheable) settle[i]!(r);
+        });
+      } catch (error) {
+        if (!(error instanceof ReviewFailed)) throw error;
+        failure = error;
+      } finally {
+        // Waiters of a failed (or thrown) review get no verdict; resolving twice is a no-op.
+        for (const s of settle) s(undefined);
+        for (const k of keys) this.reviewInflight.delete(k);
+      }
+    }
+    await settledWithin(Promise.all(waits), Math.max(0, deadline - this.now()));
+    return failure;
+  }
+
+  /**
    * Egress routes (spec 013 AC4, spec 022 AC4 / AC8): non-text content → rules (cached, worker above 64 Ki) → supervisor
    * review of the uncached units → handle aliases with the outbound re-check → `egress.allowed`. Every refusal is audited
    * first; an audit failure, and any other exception (cache, units, aliases, stack overflow), refuses (fail closed).
@@ -781,19 +868,14 @@ export class ModelGatewayService {
         }
       }
       if (!flagged && todo.length > 0) {
-        let verdicts: UnitVerdict[];
+        let verdicts: ReviewVerdict[];
         try {
-          if (this.deps.supervisor === undefined) throw new ReviewFailed('backend');
-          verdicts = await this.deps.supervisor.review(auth.tenantId, todo, t1 + (this.deps.egressDeadlineMs ?? 5000));
-          if (verdicts.length !== todo.length) throw new ReviewFailed('malformed');
+          verdicts = await this.reviewUncached(auth.tenantId, scope, todo, t1 + (this.deps.egressDeadlineMs ?? 5000));
         } catch (error) {
           if (!(error instanceof ReviewFailed)) throw error;
           throw await deny([{ rule: 'review-failed', count: 1 }], 'egress_review_failed', '出域复核失败，已拒绝', review);
         }
-        verdicts.forEach((v, i) => {
-          if (v.cacheable) this.reviewCache.set(scope, todo[i]!, { injection: v.injection, identifiers: v.identifiers });
-          if (v.identifiers) review.flagged++;
-        });
+        for (const v of verdicts) if (v.identifiers) review.flagged++;
       }
       const reviewMs = this.now() - t1;
       if (review.flagged > 0) throw await deny([{ rule: 'supervisor-identifier', count: review.flagged }], 'egress_denied', identifierRefusalMessage(['supervisor-identifier']), review);

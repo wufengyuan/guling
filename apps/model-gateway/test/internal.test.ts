@@ -16,13 +16,14 @@ const server = generateServiceTokenSigner(suite, 'server');
 const facts: Record<string, InstanceFacts> = { 'i-space': { tenantId: T, egressAllowed: true, instanceClass: 'space' }, 'i-personal': { tenantId: T, egressAllowed: true, instanceClass: 'personal', domainOnly: false }, 'i-other-space': { tenantId: T, egressAllowed: true, instanceClass: 'personal', domainOnly: false, spaceId: '44444444-4444-4444-8444-444444444444' } };
 const audits: AuditEvent[] = [];
 const seen: string[] = [];
+const logs: Record<string, unknown>[] = [];
 let svc: ModelGatewayService;
 let internal: Listening;
 let kernel: Listening;
 
 beforeAll(async () => {
   svc = new ModelGatewayService({ suite, tokenKeys: () => undefined, instances: { lookup: async (id) => facts[id] }, routes: { get: async () => undefined, list: async () => [] }, usage: { add: async () => undefined }, audit: { record: () => undefined }, formats: compileFormats([]), backends: new Map([['sim', { egress: false, kind: 'sim', auth: 'none' }]]), defaultLocal: { backend: 'sim', model: 'x' }, supervisor: testSupervisor() });
-  internal = await listenInternal({ host: '127.0.0.1', port: 0, svc, supervisor: testSupervisor({ seen }), instances: { lookup: async (id) => facts[id] }, verifiers: peerVerifiers(suite, () => ({ ed25519: dp.exportPem().publicPem, serverEd25519: server.exportPem().publicPem })), audit: { record: (e) => void audits.push(e) }, log: () => undefined });
+  internal = await listenInternal({ host: '127.0.0.1', port: 0, svc, supervisor: testSupervisor({ seen }), instances: { lookup: async (id) => facts[id] }, verifiers: peerVerifiers(suite, () => ({ ed25519: dp.exportPem().publicPem, serverEd25519: server.exportPem().publicPem })), audit: { record: (e) => void audits.push(e) }, log: (e) => void logs.push(e) });
   kernel = await listenGateway(svc, {}, 0, '127.0.0.1');
 });
 afterAll(async () => {
@@ -110,5 +111,16 @@ describe('REQ-DP-005 复核接口（规格 022 AC6）', () => {
     expect(status).toBe(401);
     // The instance's space is known: another space in the request is refused.
     expect((await post(internal.url, units(['x'], 'i-other-space'), { tok: token(dp, {}) })).status).toBe(400);
+  });
+
+  it('REQ-DP-005 复核接口：服务端的有效令牌不再记 review.token-refused；两方都不接受时只记一次', async () => {
+    logs.length = 0;
+    const presetLike = await fetch(`${internal.url}/internal/review`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${server.sign({ sub: 'server', aud: 'model-gateway', typ: 'doc-review' } as never, 120)}` }, body: JSON.stringify({ purpose: 'metadata', units: ['工具说明'] }) });
+    expect(presetLike.status).toBe(200);
+    expect(logs.filter((e) => e.event === 'review.token-refused')).toEqual([]);
+    const other = generateServiceTokenSigner(suite, 'server');
+    const bad = await fetch(`${internal.url}/internal/review`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${other.sign({ sub: 'server', aud: 'model-gateway', typ: 'doc-review' } as never, 120)}` }, body: JSON.stringify({ purpose: 'metadata', units: ['x'] }) });
+    expect(bad.status).toBe(401);
+    expect(logs.filter((e) => e.event === 'review.token-refused')).toEqual([{ level: 'warn', event: 'review.token-refused', reason: 'signature' }]);
   });
 });

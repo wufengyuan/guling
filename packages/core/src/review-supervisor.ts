@@ -238,10 +238,15 @@ export class Supervisor {
     }
   }
 
-  /** One canary-only batch to measure the service time at start-up (a failure keeps the initial estimate). */
+  /**
+   * Measures the service time at start-up (a failure keeps the initial estimate). 2026-11-29: a warm-up batch first, not
+   * counted — the backend's first call after a restart includes loading the model, and counting it inflated the admission
+   * estimate so that a cold-cache first turn was refused (`estimate`). Then one counted canary-only batch.
+   */
   async calibrate(): Promise<number> {
-    const t0 = this.o.now();
-    await this.runBatch(['常规随访记录：血压平稳，继续当前方案。'], t0 + this.o.callTimeoutMs);
+    const sample = ['常规随访记录：血压平稳，继续当前方案。'];
+    await this.runBatch(sample, this.o.now() + this.o.callTimeoutMs, false).catch(() => undefined);
+    await this.runBatch(sample, this.o.now() + this.o.callTimeoutMs);
     return this.serviceMs;
   }
 
@@ -291,7 +296,7 @@ export class Supervisor {
   }
 
   /** One call: the units plus a canary at a random position, random delimiters, strict output, canary check. */
-  private async runBatch(units: string[], deadline: number): Promise<UnitVerdict[]> {
+  private async runBatch(units: string[], deadline: number, measure = true): Promise<UnitVerdict[]> {
     const nonce = hex(this.o.random(8));
     const pos = this.o.random(1)[0]! % (units.length + 1);
     const canary = canaryText(this.o.canarySeed, nonce, (k, d) => this.o.suite.hmac(k, d));
@@ -313,13 +318,13 @@ export class Supervisor {
     try {
       text = await this.o.backend.complete({ system: SUPERVISOR_SYSTEM_PROMPT, user, maxTokens: 32 + 4 * n, signal: ctrl.signal });
     } catch {
-      this.observe(timedOut ? this.o.callTimeoutMs : this.o.now() - t0);
+      if (measure) this.observe(timedOut ? this.o.callTimeoutMs : this.o.now() - t0);
       throw new ReviewFailed(timedOut ? 'timeout' : 'backend');
     } finally {
       clearTimeout(timer);
     }
     if (timedOut) throw new ReviewFailed('timeout');
-    this.observe(this.o.now() - t0);
+    if (measure) this.observe(this.o.now() - t0);
     this.o.log({ level: 'debug', event: 'supervisor.batch', units: n, ms: this.o.now() - t0 });
     const v = parseReviewOutput(text, n);
     const c = pos + 1;

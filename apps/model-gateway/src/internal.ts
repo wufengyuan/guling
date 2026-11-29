@@ -86,25 +86,41 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 export async function listenInternal(o: InternalOptions): Promise<Listening> {
   const now = o.now ?? Date.now;
   const toolMax = o.toolDeadlineMs ?? 15_000;
-  const verify = (req: IncomingMessage, who: 'data-plane' | 'server', typ?: string) => {
+  /** The refusal reason for `who`, or undefined when the token is valid for that peer. Never logs. */
+  const check = (req: IncomingMessage, who: 'data-plane' | 'server', typ?: string): string | undefined => {
     const h = req.headers.authorization;
     const v = who === 'data-plane' ? o.verifiers.dataPlane() : o.verifiers.server();
-    if (h === undefined || !h.startsWith('Bearer ') || v === undefined) throw new HttpError(401, 'invalid_token', '服务令牌无效');
+    if (h === undefined || !h.startsWith('Bearer ') || v === undefined) return 'missing';
     try {
       v.verify(h.slice(7), { aud: 'model-gateway', sub: who, typ: typ ?? (who === 'data-plane' ? 'review' : 'doc-review') }, Math.floor(now() / 1000));
+      return undefined;
     } catch (error) {
-      o.log({ level: 'warn', event: 'review.token-refused', reason: error instanceof TokenError ? error.code : 'error' });
-      throw new HttpError(401, 'invalid_token', '服务令牌无效');
+      return error instanceof TokenError ? error.code : 'error';
     }
   };
+  const refuse = (reason: string): never => {
+    o.log({ level: 'warn', event: 'review.token-refused', reason });
+    throw new HttpError(401, 'invalid_token', '服务令牌无效');
+  };
+  const verify = (req: IncomingMessage, who: 'data-plane' | 'server', typ?: string) => {
+    const reason = check(req, who, typ);
+    // A missing header or verifier was never logged (unchanged).
+    if (reason === 'missing') throw new HttpError(401, 'invalid_token', '服务令牌无效');
+    if (reason !== undefined) refuse(reason);
+  };
 
-  /** Either peer's token (data plane `review` or server `doc-review`), checked before any body byte is read. */
-  const preAuthorize = (req: IncomingMessage) => {
-    try {
-      verify(req, 'data-plane');
-    } catch {
-      verify(req, 'server');
-    }
+  /**
+   * Either peer's token (data plane `review` or server `doc-review`), checked before any body byte is read. 2026-11-29: a
+   * valid token of the second peer no longer logs `review.token-refused` / `unknown-key` for the first peer's verifier
+   * (every server call did); only a token neither peer accepts is logged, with the reason of the peer whose key it names.
+   */
+  const eitherPeer = (req: IncomingMessage) => {
+    const a = check(req, 'data-plane');
+    if (a === undefined) return;
+    const b = check(req, 'server');
+    if (b === undefined) return;
+    if (a === 'missing' && b === 'missing') throw new HttpError(401, 'invalid_token', '服务令牌无效');
+    refuse((a === 'unknown-key' || a === 'missing') && b !== 'missing' ? b : a);
   };
 
   const toolReview = async (req: IncomingMessage, body: Record<string, unknown>) => {
@@ -160,11 +176,7 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
    */
   const metadataReview = async (req: IncomingMessage, body: Record<string, unknown>) => {
     // The data plane (connector catalog) or the server (data plugin tool observation, AC13).
-    try {
-      verify(req, 'data-plane');
-    } catch {
-      verify(req, 'server');
-    }
+    eitherPeer(req);
     const { units } = body;
     if (Object.keys(body).some((k) => !['purpose', 'units'].includes(k))) throw bad();
     if (!Array.isArray(units) || !units.every((u) => typeof u === 'string' && u.length <= 2000)) throw bad();
@@ -228,7 +240,7 @@ export async function listenInternal(o: InternalOptions): Promise<Listening> {
       if (path !== '/internal/review') throw new HttpError(404, 'not_found', '接口不存在');
       if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', '方法不允许');
       // Security review L5: a valid peer token before the body is read (the purpose then decides which peer).
-      preAuthorize(req);
+      eitherPeer(req);
       const body = await readBody(req);
       if (body === null || typeof body !== 'object' || Array.isArray(body)) throw bad();
       const b = body as Record<string, unknown>;

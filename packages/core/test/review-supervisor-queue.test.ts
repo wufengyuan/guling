@@ -93,4 +93,22 @@ describe('REQ-EGR-003 文档复核与单元队列（规格 022 安全审查 L4�
     expect(s.batchServiceMs).toBeLessThanOrEqual(1000);
     s.close();
   });
+
+  it('REQ-EGR-003 启动标定：第一次调用（模型加载）只作预热，不计入批次服务时间', async () => {
+    let n = 0;
+    const backend: SupervisorBackend = {
+      async complete(req) {
+        // The first call after a restart is slow (model load); later calls are fast.
+        await new Promise((r) => setTimeout(r, n++ === 0 ? 300 : 5));
+        return scriptedSupervisorReply(req.user, SEED, (k, d) => suite.hmac(k, d)).text;
+      },
+    };
+    const s = new Supervisor({ backend, canarySeed: SEED, suite, callTimeoutMs: 1000, initialServiceMs: 50 });
+    const ms = await s.calibrate();
+    expect(n).toBe(2);
+    // Only the warm call is counted: 0.8 × 50 + 0.2 × ~5 (the 300 ms load would have given ≥ 100).
+    expect(ms).toBeLessThan(60);
+    s.close();
+  });
 });
+
