@@ -68,7 +68,7 @@ function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type:
     },
     update: async (t, m, id, patch) => {
       const cur = own(t, m).find((r) => r.id === id)!;
-      const next = { ...cur, ...(patch.displayName ? { displayName: patch.displayName } : {}), ...(patch.baseUrl ? { baseUrl: patch.baseUrl } : {}), ...(patch.models ? { models: patch.models } : {}), keyVersion: cur.keyVersion + (patch.bumpKey ? 1 : 0) };
+      const next = { ...cur, ...(patch.displayName ? { displayName: patch.displayName } : {}), ...(patch.baseUrl ? { baseUrl: patch.baseUrl } : {}), ...(patch.models ? { models: patch.models } : {}), ...(patch.maxOutputTokens ? { maxOutputTokens: patch.maxOutputTokens } : {}), keyVersion: cur.keyVersion + (patch.bumpKey ? 1 : 0) };
       mine.set(id, next);
       return next;
     },
@@ -78,7 +78,9 @@ function setup(over: { platformAuth?: 'tenant' | 'platform'; auditFails?: (type:
   const models: ModelCatalogStore = {
     list: async (t) => of(catalog, t),
     upsert: async (t, e) => {
-      const rec = { ...e, updatedAt: new Date() };
+      // As the database: an absent reply cap keeps the stored one.
+      const kept = catalog.get(`${t}/${e.name}`)?.maxOutputTokens;
+      const rec = { ...e, ...(e.maxOutputTokens === undefined && kept !== undefined ? { maxOutputTokens: kept } : {}), updatedAt: new Date() };
       catalog.set(`${t}/${e.name}`, rec);
       return rec;
     },
@@ -364,7 +366,7 @@ describe('规格 054 模型提供商服务', () => {
     expect(t.probeCalls).toEqual([`backend-models:${A}:claude`]);
     await expect(t.svc.update(admin(), 'claude-gate', { models: ['claude-opus-4-1'] })).rejects.toMatchObject({ publicCode: 'egress-confirmation-required' });
     const v = await t.svc.update(admin(), 'claude-gate', { models: ['claude-sonnet-4-5', 'claude-opus-4-1'], confirmEgress: true });
-    expect(v.models).toEqual([{ name: 'claude', backendModel: 'claude-sonnet-4-5', egress: true }, { name: 'claude-opus-4-1', backendModel: 'claude-opus-4-1', egress: true, custom: true }]);
+    expect(v.models).toEqual([{ name: 'claude', backendModel: 'claude-sonnet-4-5', egress: true, maxOutputTokens: 32000 }, { name: 'claude-opus-4-1', backendModel: 'claude-opus-4-1', egress: true, custom: true, maxOutputTokens: 32000 }]);
     expect(t.catalog.get(`${A}/claude-opus-4-1`)).toMatchObject({ backend: 'claude-gate', egress: true, keyRef: `openbao:kv/guling/${A}/models/claude` });
     expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.updated', target: 'claude-gate', after: { modelsAdded: 1, affectedSpaces: [SPACE] } });
     // Members see it as usable (it is in every space's profile) — removal leaves the configured row.
@@ -386,5 +388,63 @@ describe('规格 054 模型提供商服务', () => {
     const t = setup();
     await expect(t.consoleSvc.putModel(admin(), { name: 'mp-own00001.x', backend: 'claude-gate', backendModel: 'x', egress: true, keyRef: null })).rejects.toMatchObject({ publicCode: 'provider-managed' });
     await expect(t.consoleSvc.putModel(admin(), { name: 'stolen', backend: 'claude-gate', backendModel: 'x', egress: true, keyRef: `openbao:kv/guling/${A}/models/tp-m-own00001` })).rejects.toMatchObject({ publicCode: 'provider-managed' });
+  });
+
+  it('2026-11-29 回复上限：租户提供商按模型设置，写入目录行；不设为按模型名族的缺省；编辑只给上限也生效，不给则保留', async () => {
+    const t = setup();
+    const v = await t.svc.create(admin(), { ...input, models: ['deepseek-chat', 'deepseek-reasoner', 'mystery-1'], maxOutputTokens: { 'mystery-1': 4096 } });
+    expect(v.models.map((m) => [m.backendModel, m.maxOutputTokens, m.maxOutputTokensSet === true])).toEqual([['deepseek-chat', 8192, false], ['deepseek-reasoner', 32768, false], ['mystery-1', 4096, true]]);
+    expect(t.catalog.get(`${A}/deepseek.mystery-1`)).toMatchObject({ maxOutputTokens: 4096 });
+    expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.created', after: { maxOutputTokens: { 'mystery-1': 4096 } } });
+    // Caps only (no model list): every model follows the map.
+    await t.svc.update(admin(), 'tp-deepseek', { maxOutputTokens: { 'deepseek-chat': 4000 } });
+    expect(t.catalog.get(`${A}/deepseek.deepseek-chat`)).toMatchObject({ maxOutputTokens: 4000 });
+    expect(t.catalog.get(`${A}/deepseek.mystery-1`)).toMatchObject({ maxOutputTokens: null });
+    // A rename without caps keeps the stored ones.
+    await t.svc.update(admin(), 'tp-deepseek', { displayName: 'DS', models: ['deepseek-chat'] });
+    expect(t.catalog.get(`${A}/deepseek.deepseek-chat`)).toMatchObject({ maxOutputTokens: 4000 });
+    // The console shows the cap in force and keeps it when the row is edited there (not a provider row: claude).
+    await t.svc.update(admin(), 'tp-deepseek', { models: ['deepseek-chat'], maxOutputTokens: { 'deepseek-chat': 8000 } });
+    expect((await t.consoleSvc.listModels(admin())).map((m) => [m.name, m.maxOutputTokens, m.maxOutputTokensSet])).toEqual([['claude', 32000, false], ['deepseek.deepseek-chat', 8000, true]]);
+  });
+
+  it('2026-11-29 回复上限不合规时拒绝：模型不在清单中、超出范围、非整数、不是对象', async () => {
+    const t = setup();
+    for (const caps of [{ other: 4096 }, { 'deepseek-chat': 100 }, { 'deepseek-chat': 2_000_000 }, { 'deepseek-chat': 4096.5 }, { 'deepseek-chat': '4096' }, [4096], null]) {
+      await expect(t.svc.create(admin(), { ...input, models: ['deepseek-chat'], maxOutputTokens: caps })).rejects.toMatchObject({ publicCode: 'provider-invalid' });
+    }
+    expect(t.providers.size).toBe(0);
+    await t.svc.create(admin(), { ...input, models: ['deepseek-chat'] });
+    await expect(t.svc.update(admin(), 'tp-deepseek', { maxOutputTokens: { gone: 4096 } })).rejects.toMatchObject({ publicCode: 'provider-invalid' });
+    await expect(t.svc.update(member(), 'tp-deepseek', { maxOutputTokens: { 'deepseek-chat': 4096 } })).rejects.toMatchObject({ code: 'forbidden' });
+    // Security review L1: model names that are Object.prototype keys read only own entries.
+    const u = setup();
+    const v = await u.svc.create(admin(), { ...input, models: ['constructor', 'deepseek-chat'], maxOutputTokens: JSON.parse('{"deepseek-chat": 4096}') });
+    expect(v.models.map((m) => [m.backendModel, m.maxOutputTokens])).toEqual([['constructor', 8192], ['deepseek-chat', 4096]]);
+    expect(u.catalog.get(`${A}/deepseek.constructor`)).toMatchObject({ maxOutputTokens: null });
+  });
+
+  it('2026-11-29 回复上限：成员自己的提供商与平台行添加的模型；平台配置的行不能在此设置', async () => {
+    const t = setup({ platformAuth: 'tenant' });
+    const doctor = member();
+    const own = await t.svc.create(doctor, { ...input, scope: 'personal', models: ['gpt-x', 'claude-haiku-4-5'], maxOutputTokens: { 'gpt-x': 16384 } });
+    expect(own.models.map((m) => [m.backendModel, m.maxOutputTokens])).toEqual([['gpt-x', 16384], ['claude-haiku-4-5', 64000]]);
+    expect(t.mine.get('own00001')?.maxOutputTokens).toEqual({ 'gpt-x': 16384 });
+    // Models changed without caps: the remaining models keep theirs; a dropped model's cap goes.
+    await t.svc.update(doctor, own.key, { models: ['gpt-x'] });
+    expect(t.mine.get('own00001')?.maxOutputTokens).toEqual({ 'gpt-x': 16384 });
+    await t.svc.update(doctor, own.key, { maxOutputTokens: { 'gpt-x': 2048 } });
+    expect((await t.svc.view(doctor, SPACE)).providers.find((p) => p.key === own.key)?.models).toMatchObject([{ backendModel: 'gpt-x', maxOutputTokens: 2048, maxOutputTokensSet: true }]);
+    await expect(t.svc.update(doctor, own.key, { maxOutputTokens: { other: 2048 } })).rejects.toMatchObject({ publicCode: 'provider-invalid' });
+    // Platform row: only models added here, sent with the list.
+    const v = await t.svc.update(admin(), 'claude-gate', { models: ['claude-haiku-4-5'], maxOutputTokens: { 'claude-haiku-4-5': 60000 }, confirmEgress: true });
+    expect(v.models.find((m) => m.backendModel === 'claude-haiku-4-5')).toMatchObject({ custom: true, maxOutputTokens: 60000, maxOutputTokensSet: true });
+    expect(t.catalog.get(`${A}/claude-haiku-4-5`)).toMatchObject({ maxOutputTokens: 60000 });
+    await t.svc.update(admin(), 'claude-gate', { models: ['claude-haiku-4-5'], maxOutputTokens: {} });
+    expect(t.catalog.get(`${A}/claude-haiku-4-5`)).toMatchObject({ maxOutputTokens: null });
+    expect(t.audits.at(-1)).toMatchObject({ type: 'model-provider.updated', after: { maxOutputTokens: {} } });
+    await expect(t.svc.update(admin(), 'claude-gate', { models: ['claude-sonnet-4-5'], maxOutputTokens: { 'claude-sonnet-4-5': 4096 } })).rejects.toMatchObject({ publicCode: 'provider-invalid' });
+    await expect(t.svc.update(admin(), 'claude-gate', { maxOutputTokens: { 'claude-haiku-4-5': 4096 } })).rejects.toMatchObject({ publicCode: 'provider-invalid' });
+    expect(t.catalog.get(`${A}/claude`)?.maxOutputTokens).toBeUndefined();
   });
 });

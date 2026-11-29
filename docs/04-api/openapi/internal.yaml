@@ -4072,7 +4072,7 @@ components:
     ModelEntry:
       type: object
       additionalProperties: false
-      required: [name, backend, backendModel, egress, keyRef, updatedAt]
+      required: [name, backend, backendModel, egress, keyRef, maxOutputTokens, maxOutputTokensSet, updatedAt]
       properties:
         name: { $ref: '#/components/schemas/ModelName' }
         backend: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' }
@@ -4081,6 +4081,8 @@ components:
         keyRef:
           type: [string, 'null']
           description: 只有租户管理员能看到；其他角色恒为 null
+        maxOutputTokens: { type: integer, minimum: 1, description: 生效的回复上限（token；2026-11-29，规格 054 注记）：在"设置 › 模型"中设置的值，未设置时为按模型名族的缺省。本接口的修改不改变它 }
+        maxOutputTokensSet: { type: boolean, description: 回复上限是在"设置 › 模型"中设置的（否则为缺省） }
         updatedAt: { type: string, format: date-time }
     KernelVersions:
       type: object

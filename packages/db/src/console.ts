@@ -38,10 +38,11 @@ interface ModelRow {
   backend_model: string;
   egress: boolean;
   key_ref: string | null;
+  max_output_tokens: number | null;
   updated_at: Date;
 }
-const toModel = (r: ModelRow): ModelEntry => ({ name: r.name, backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef: r.key_ref, updatedAt: r.updated_at });
-const MODEL_COLS = 'name, backend, backend_model, egress, key_ref, updated_at';
+const toModel = (r: ModelRow): ModelEntry => ({ name: r.name, backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef: r.key_ref, maxOutputTokens: r.max_output_tokens, updatedAt: r.updated_at });
+const MODEL_COLS = 'name, backend, backend_model, egress, key_ref, max_output_tokens, updated_at';
 
 export class PgModelCatalogStore implements ModelCatalogStore {
   private readonly db: Database;
@@ -55,10 +56,12 @@ export class PgModelCatalogStore implements ModelCatalogStore {
   async upsert(tenantId: string, e: Omit<ModelEntry, 'updatedAt'>, by: string): Promise<ModelEntry> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<ModelRow>(
-        `insert into model_catalog (tenant_id, name, backend, backend_model, egress, key_ref, updated_by) values ($1, $2, $3, $4, $5, $6, $7)
-         on conflict (tenant_id, name) do update set backend = excluded.backend, backend_model = excluded.backend_model, egress = excluded.egress, key_ref = excluded.key_ref, updated_by = excluded.updated_by, updated_at = now()
+        // 2026-11-29: an absent reply cap ($9 false) keeps the stored one (the console form does not carry it).
+        `insert into model_catalog (tenant_id, name, backend, backend_model, egress, key_ref, updated_by, max_output_tokens) values ($1, $2, $3, $4, $5, $6, $7, $8)
+         on conflict (tenant_id, name) do update set backend = excluded.backend, backend_model = excluded.backend_model, egress = excluded.egress, key_ref = excluded.key_ref, updated_by = excluded.updated_by, updated_at = now(),
+           max_output_tokens = case when $9 then excluded.max_output_tokens else model_catalog.max_output_tokens end
          returning ${MODEL_COLS}`,
-        [tenantId, e.name, e.backend, e.backendModel, e.egress, e.keyRef, by],
+        [tenantId, e.name, e.backend, e.backendModel, e.egress, e.keyRef, by, e.maxOutputTokens ?? null, e.maxOutputTokens !== undefined],
       ),
     );
     return toModel(rows[0]!);

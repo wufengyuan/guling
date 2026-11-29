@@ -4,8 +4,9 @@
 // model, and read "由管理员配置". The API key field is write-only: never shown again, empty on edit means unchanged.
 // 2026-11-27: every member may add their own providers ("我的提供商", only they can use them), and a tenant admin may add
 // model names to a platform row (same backend, same key) and fetch its model list.
+// 2026-11-29: each model's reply cap (回复上限) may be set next to the model list; empty means the default by model name.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Collapse, Empty, Form, Input, Modal, Popconfirm, Radio, Select, Space, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, Collapse, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Space, Tag, Tooltip, message } from 'antd';
 import { useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import { DEFAULT_BASE, KIND_LABEL, providersApi, resultText, type ModelProvider, type ProviderKind, type ProviderStatus } from '../api/model-providers.ts';
@@ -49,6 +50,50 @@ function confirmed<T>(send: (confirmEgress: boolean) => Promise<T>): Promise<T> 
   });
 }
 
+/** Reply caps of the listed models only (what the server accepts). */
+const capsOf = (caps: Record<string, number>, models: readonly string[]) => Object.fromEntries(Object.entries(caps).filter(([bm]) => models.includes(bm)));
+
+/** 2026-11-29: one number per model; empty = the default (shown as the placeholder when the server told us). */
+function ReplyCaps({ models, caps, defaults, onChange }: { models: readonly string[]; caps: Record<string, number>; defaults: ReadonlyMap<string, number>; onChange(next: Record<string, number>): void }) {
+  if (models.length === 0) return null;
+  return (
+    <div data-testid="reply-caps" style={{ margin: '8px 0 12px' }}>
+      <div style={{ fontWeight: 500, marginBottom: 4 }}>
+        回复上限（token）
+        <Tooltip title="每次回复最多生成的 token 数。超过模型后端允许的值时请求会被拒绝；留空按模型缺省（如 deepseek-chat 为 8192，Claude Haiku 4.5 为 64000，未知模型为 8192）。">
+          <span className="gl-meta" style={{ cursor: 'help', marginLeft: 4 }}>
+            ?
+          </span>
+        </Tooltip>
+      </div>
+      {models.map((bm) => (
+        <div key={bm} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+          <span className="gl-mono" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {bm}
+          </span>
+          <InputNumber
+            data-testid="reply-cap"
+            data-model={bm}
+            size="small"
+            min={256}
+            max={1048576}
+            precision={0}
+            style={{ width: 160 }}
+            value={caps[bm] ?? null}
+            placeholder={defaults.has(bm) ? `缺省 ${defaults.get(bm)}` : '缺省'}
+            onChange={(v) => {
+              const next = { ...caps };
+              if (typeof v === 'number') next[bm] = v;
+              else delete next[bm];
+              onChange(next);
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 interface FormValues {
   scope?: 'tenant' | 'personal';
   kind: ProviderKind;
@@ -73,6 +118,11 @@ function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { 
   // 2026-11-27: a platform row's models added here (the platform's own models are listed, not editable).
   const platformCustom = (initial?.models ?? []).filter((m) => m.custom === true).map((m) => m.backendModel);
   const [platformModels, setPlatformModels] = useState<string[]>(platformCustom);
+  // 2026-11-29: reply caps set per backend model name; the defaults the server reported for the others.
+  const initialCaps = Object.fromEntries((initial?.models ?? []).filter((m) => m.maxOutputTokensSet === true).map((m) => [m.backendModel, m.maxOutputTokens]));
+  const [caps, setCaps] = useState<Record<string, number>>(initialCaps);
+  const capDefaults = new Map((initial?.models ?? []).filter((m) => m.maxOutputTokensSet !== true).map((m) => [m.backendModel, m.maxOutputTokens]));
+  const watchedModels = (Form.useWatch('models', form) as string[] | undefined) ?? [];
   const run = async (what: string, fn: () => Promise<void>) => {
     setBusy(what);
     try {
@@ -98,12 +148,13 @@ function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { 
     run('save', async () => {
       if (platform) {
         const apiKey = (form.getFieldValue('apiKey') as string | undefined) ?? '';
-        const modelsChanged = JSON.stringify(platformModels) !== JSON.stringify(platformCustom);
+        const nextCaps = capsOf(caps, platformModels);
+        const modelsChanged = JSON.stringify(platformModels) !== JSON.stringify(platformCustom) || JSON.stringify(nextCaps) !== JSON.stringify(capsOf(initialCaps, platformCustom));
         if (apiKey === '' && !modelsChanged) {
           onClose();
           return;
         }
-        await confirmed((c) => providersApi.update(key!, { ...(apiKey === '' ? {} : { apiKey }), ...(modelsChanged ? { models: platformModels } : {}), ...(c ? { confirmEgress: true } : {}) }));
+        await confirmed((c) => providersApi.update(key!, { ...(apiKey === '' ? {} : { apiKey }), ...(modelsChanged ? { models: platformModels, maxOutputTokens: nextCaps } : {}), ...(c ? { confirmEgress: true } : {}) }));
         form.setFieldValue('apiKey', '');
         if (apiKey !== '') setStatus({ state: 'untested' });
         onChanged();
@@ -115,9 +166,10 @@ function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { 
         throw new Error('请检查自定义设置中的必填项');
       });
       const models = v.models ?? [];
+      const maxOutputTokens = capsOf(caps, models);
       if (key === undefined) {
         const personal = (v.scope ?? scopes[0]) === 'personal';
-        const created = await confirmed((c) => providersApi.create({ ...(personal ? { scope: 'personal' as const } : {}), kind: v.kind, displayName: v.displayName, baseUrl: v.baseUrl, apiKey: v.apiKey ?? '', ...(models.length > 0 ? { models } : {}), ...(c ? { confirmEgress: true } : {}) }));
+        const created = await confirmed((c) => providersApi.create({ ...(personal ? { scope: 'personal' as const } : {}), kind: v.kind, displayName: v.displayName, baseUrl: v.baseUrl, apiKey: v.apiKey ?? '', ...(models.length > 0 ? { models } : {}), ...(Object.keys(maxOutputTokens).length > 0 ? { maxOutputTokens } : {}), ...(c ? { confirmEgress: true } : {}) }));
         setKey(created.key);
         form.setFieldValue('apiKey', '');
         onChanged();
@@ -126,7 +178,7 @@ function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { 
         else setNote({ type: 'success', text: '已保存，可以测试连接' });
         return;
       }
-      await confirmed((c) => providersApi.update(key, { displayName: v.displayName, baseUrl: v.baseUrl, models, ...(v.apiKey ? { apiKey: v.apiKey } : {}), ...(c ? { confirmEgress: true } : {}) }));
+      await confirmed((c) => providersApi.update(key, { displayName: v.displayName, baseUrl: v.baseUrl, models, maxOutputTokens, ...(v.apiKey ? { apiKey: v.apiKey } : {}), ...(c ? { confirmEgress: true } : {}) }));
       form.setFieldValue('apiKey', '');
       onChanged();
       setNote({ type: 'success', text: '已保存' });
@@ -192,6 +244,7 @@ function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { 
             </div>
             <div style={{ fontWeight: 500, margin: '8px 0 4px' }}>添加的模型（同一地址与密钥，本单位各空间可选用）</div>
             <Select mode="tags" style={{ width: '100%' }} data-testid="platform-models-select" value={platformModels} onChange={(v: string[]) => setPlatformModels(v)} options={[...new Set([...discovered, ...platformModels])].map((m) => ({ value: m, label: m }))} placeholder="例如 claude-opus-4-1" tokenSeparators={[',', ' ']} />
+            <ReplyCaps models={platformModels} caps={caps} defaults={capDefaults} onChange={setCaps} />
             <Button size="small" style={{ marginTop: 8 }} loading={busy === 'discover'} onClick={() => void run('discover', () => discover(key!))} data-testid="provider-discover">
               获取模型列表
             </Button>
@@ -222,6 +275,7 @@ function ProviderEditor({ initial, onClose, onChanged, scopes = ['tenant'] }: { 
                   <Form.Item label="模型" name="models" extra={key === undefined ? '可先留空：保存后自动获取模型列表；获取失败时在此手工填写模型名' : '选择自动获取的模型，或输入模型名后回车'}>
                     <Select mode="tags" data-testid="provider-models" options={options} placeholder="例如 deepseek-chat" tokenSeparators={[',', ' ']} />
                   </Form.Item>
+                  <ReplyCaps models={watchedModels} caps={caps} defaults={capDefaults} onChange={setCaps} />
                   {key !== undefined && !platform ? (
                     <Button size="small" loading={busy === 'discover'} onClick={() => void run('discover', () => discover(key))} data-testid="provider-discover">
                       获取模型列表
@@ -346,6 +400,11 @@ export function ModelProviders({ spaceId }: { spaceId?: string }) {
               return (
                 <span key={m.name} data-testid="provider-model" data-model={m.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--rule)', borderRadius: 8, padding: '2px 8px' }}>
                   <span className="gl-mono">{m.backendModel}</span>
+                  <Tooltip title={m.maxOutputTokensSet === true ? '回复上限（已设置）' : '回复上限（按模型缺省）'}>
+                    <span className="gl-meta" data-testid="model-cap">
+                      ≤{m.maxOutputTokens}
+                    </span>
+                  </Tooltip>
                   {m.egress ? <Tag color="orange" style={{ margin: 0 }}>可能出域</Tag> : <Tag color="green" style={{ margin: 0 }}>域内</Tag>}
                   {spaceId !== undefined ? (
                     isDefault ? (

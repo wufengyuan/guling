@@ -62,11 +62,28 @@ describe('REQ-MOD-001 实例凭据（规格 013 AC2）', () => {
 });
 
 describe('REQ-MOD-001/002 路由（规格 013 AC3/AC5）', () => {
+  it('2026-11-29 路由带模型的回复上限：设置的值、按模型名族的缺省；改投本地缺省时用平台缺省模型的上限', async () => {
+    const routes: Record<string, ModelRoute> = {
+      'cloud-a': { backend: 'openai-compatible', backendModel: 'claude-haiku-4-5', egress: true, keyRef: null },
+      'local-a': { backend: 'ollama', backendModel: 'qwen2.5:7b', egress: false, keyRef: null, maxOutputTokens: 4096 },
+      'nowhere': { backend: 'openai-compatible', backendModel: 'deepseek-chat', egress: true, keyRef: null, maxOutputTokens: 7 },
+    };
+    const { svc, bearer } = setup({ routes });
+    const auth = await svc.authorize(bearer);
+    expect((await svc.route(auth, 'cloud-a')).maxOutputTokens).toBe(64_000);
+    expect((await svc.route(auth, 'local-a')).maxOutputTokens).toBe(4096);
+    // An out-of-range stored value (never written by the server) counts as unset.
+    expect((await svc.route(auth, 'nowhere')).maxOutputTokens).toBe(8192);
+    expect((await svc.route(auth, DEFAULT_MODEL)).maxOutputTokens).toBe(32_768);
+    const off = setup({ routes, egressAllowed: false });
+    expect(await off.svc.route(await off.svc.authorize(off.bearer), 'cloud-a')).toMatchObject({ rerouted: true, backend: 'sim', maxOutputTokens: 32_768 });
+  });
+
   it('routes catalog names, the platform default, and refuses unknown, keyed and unconfigured backends', async () => {
     const { svc, bearer } = setup();
     const auth = await svc.authorize(bearer);
-    expect(await svc.route(auth, DEFAULT_MODEL)).toEqual({ model: DEFAULT_MODEL, backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: false, keyRef: null });
-    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, rerouted: false, keyRef: null });
+    expect(await svc.route(auth, DEFAULT_MODEL)).toEqual({ model: DEFAULT_MODEL, backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: false, keyRef: null, maxOutputTokens: 32768 });
+    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'openai-compatible', backendModel: 'gpt-x', egress: true, rerouted: false, keyRef: null, maxOutputTokens: 8192 });
     await expect(svc.route(auth, 'missing')).rejects.toMatchObject({ status: 404, code: 'model_not_found' });
     await expect(svc.route(auth, 'keyed')).rejects.toMatchObject({ status: 503, code: 'key_unavailable' });
     await expect(svc.route(auth, 'nowhere')).rejects.toMatchObject({ status: 503, code: 'backend_unavailable' });
@@ -81,7 +98,7 @@ describe('REQ-MOD-001/002 路由（规格 013 AC3/AC5）', () => {
   it('all-in-domain: an egress model is rerouted to the local default when the tenant does not allow egress', async () => {
     const { svc, bearer } = setup({ egressAllowed: false });
     const auth = await svc.authorize(bearer);
-    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: true, keyRef: null });
+    expect(await svc.route(auth, 'cloud-a')).toEqual({ model: 'cloud-a', backend: 'sim', backendModel: 'sim-orchestrator', egress: false, rerouted: true, keyRef: null, maxOutputTokens: 32768 });
     expect((await svc.route(auth, 'disguised')).rerouted).toBe(true);
     expect((await svc.route(auth, 'nowhere')).rerouted).toBe(true); // catalog says egress, backend missing: still local
     const off = setup({ egressEnabled: false });

@@ -83,6 +83,8 @@ export {
   type AuditQueryStore,
   type ModelCatalogStore,
   type ModelEntry,
+  type ModelEntryView,
+  modelEntryView,
   type SpaceConfig,
   type SpaceConfigStore,
   type SpaceConfigVersion,
@@ -103,12 +105,13 @@ export { CACHE_GLOBAL, CACHE_PER_SCOPE, CACHE_TTL_MS, ScopedCache, scopeKey } fr
 export { AliasCheckFailed, AliasStreamRestorer, EgressAliases, MAX_REQUEST_HANDLES, recheckView, restoreAliasText, restoreAliases, type AliasRewrite } from './egress-alias.ts';
 export { BACKEND_NAME, MAX_BACKENDS, parseDefaultLocal, parseDomainOnlyEgressOverride, parseEgressImages, parseModelBackends, parseSupervisorConfig, serverModelBackends, type BackendAuth, type BackendEnv, type BackendKind, type ModelBackend, type ModelBackends, type SupervisorConfig } from './model-backends.ts';
 export { classifyModelDomain, routeInDomain, type BackendDomains, type CatalogDomainRow, type ModelDomain } from './model-domain.ts';
+export { DEFAULT_MODEL_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS, UNKNOWN_MODEL_MAX_OUTPUT_TOKENS, clampOutputTokens, defaultMaxOutputTokens, effectiveMaxOutputTokens, outputTokensOk } from './model-output-limits.ts';
 export { AgentSettingsService, DEFAULT_PRESET, builtinDisabledRows, type AgentModeView, type AgentSettingsDeps, type AgentSettingsRecord, type AgentSettingsStore, type AgentSettingsView, type BuiltinLockReason, type BuiltinRowState, type BuiltinRowView } from './agent-settings.ts';
 export { DEFAULT_BASE_URL, MAX_MEMBER_PROVIDERS, MAX_PROVIDER_MODELS, MEMBER_PROVIDER_ID, MEMBER_PROVIDER_PREFIX, ModelProviderService, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, apiKeyOk, isMemberBackend, isMemberKeyRef, isProviderBackend, memberBackend, memberKeyName, memberKeyRef, memberModelName, memberProviderIdOf, platformModelName, platformProviderLabel, providerBackend, providerKeyRef, providerModelName, providerUrlProblem, type MemberProviderRecord, type MemberProviderStore, type ModelProviderDeps, type ModelProviderStore, type ProviderProbeResult, type ProviderKeyStore, type ProviderKind, type ProviderProbe, type ProviderRecord, type ProviderStatusRecord, type ProvidersView, type ProviderView } from './model-providers.ts';
 export { canaryText, scriptedPresetReply, scriptedSupervisorReply, type CanaryHmac } from './review-canaries.ts';
 export { replaceUnits, reviewToolMetadata, supervisedInspect, type GuardResult, type ReviewContext, type ReviewPort } from './review-guard.ts';
 export { BATCH_MAX_CHARS, BATCH_MAX_UNITS, QUEUE_GLOBAL_LIMIT, ReviewFailed, SUPERVISOR_PROMPT_VERSION, SUPERVISOR_SYSTEM_PROMPT, Supervisor, batchesOf, parseReviewOutput, type ReviewFailure, type SupervisorBackend, type SupervisorOptions, type UnitVerdict } from './review-supervisor.ts';
-export { DEFAULT_MODEL, GatewayError, MAIN_THREAD_SCAN_CHARS, ModelGatewayService, ModelKeySource, mediaParts, withoutImages, type EgressDecision, type MediaParts, type EgressTiming, type ReviewCounts, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type TenantProvider, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
+export { DEFAULT_MODEL, GatewayError, profileReplyCap, MAIN_THREAD_SCAN_CHARS, ModelGatewayService, ModelKeySource, mediaParts, withoutImages, type EgressDecision, type MediaParts, type EgressTiming, type ReviewCounts, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type TenantProvider, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
 export { GATEWAY_TURN_MESSAGES, TURN_FAILED, identifierRefusalMessage, turnFailureMessage } from './turn-failure.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 export { AuthService, loginEvent, loginFailedEvent, type AuthServiceDeps, type LoginFailureReason, type LoginMethod, type LoginOutcome, type TenantDirectory } from './auth-service.ts';

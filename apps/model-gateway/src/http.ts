@@ -2,7 +2,7 @@
 // passed through chunk by chunk. Decisions are in core's ModelGatewayService; this file only moves bytes.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { AliasStreamRestorer, GatewayError, restoreAliasText, restoreAliases, type EgressDecision, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
+import { AliasStreamRestorer, GatewayError, UNKNOWN_MODEL_MAX_OUTPUT_TOKENS, clampOutputTokens, restoreAliasText, restoreAliases, type EgressDecision, type GatewayAuth, type ModelGatewayService, type ResolvedRoute } from '@guling/core';
 import { backendRequest, readBody, type Resolver } from './backend-address.ts';
 import type { ListenerGuard } from './listener-class.ts';
 
@@ -171,7 +171,8 @@ export function gatewayHandlers(svc: ModelGatewayService, backends: Backends, lo
       // Spec 022: rules → supervisor review → handle aliases (egress routes); the forwarded body is the aliased one.
       decision = await svc.checkEgress(auth, route, body);
       const forward = decision.forward as Record<string, unknown>;
-      const outgoing = { ...forward, model: route.backendModel, ...(stream ? { stream_options: { ...(forward.stream_options as object | undefined), include_usage: true } } : {}) };
+      // 2026-11-29: the reply cap fields never exceed the model's cap (an over-limit request is refused upstream with 400).
+      const outgoing = clampOutputTokens({ ...forward, model: route.backendModel, ...(stream ? { stream_options: { ...(forward.stream_options as object | undefined), include_usage: true } } : {}) }, route.maxOutputTokens ?? UNKNOWN_MODEL_MAX_OUTPUT_TOKENS);
       // Serialised once (security re-review 6): `model.requested.requestSha256` is the digest (the suite's hash; spec 021 A6)
       // of exactly the forwarded body.
       forwarded = JSON.stringify(outgoing);

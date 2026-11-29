@@ -8,8 +8,8 @@ import { mockApi, renderWith, SPACE } from './helpers.tsx';
 
 afterEach(() => vi.unstubAllGlobals());
 
-const claude = { key: 'claude-gate', source: 'platform', displayName: 'anthropic / Claude', models: [{ name: 'claude', backendModel: 'claude-sonnet-4-5', egress: true }], status: { state: 'ok', code: 'ok', model: 'claude', testedAt: '2026-11-26T08:00:00.000Z' } };
-const deepseek = { key: 'tp-deepseek', id: 'deepseek', source: 'tenant', kind: 'deepseek', displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: [{ name: 'deepseek.deepseek-chat', backendModel: 'deepseek-chat', egress: true }], status: { state: 'untested' } };
+const claude = { key: 'claude-gate', source: 'platform', displayName: 'anthropic / Claude', models: [{ name: 'claude', backendModel: 'claude-sonnet-4-5', egress: true, maxOutputTokens: 32000 }], status: { state: 'ok', code: 'ok', model: 'claude', testedAt: '2026-11-26T08:00:00.000Z' } };
+const deepseek = { key: 'tp-deepseek', id: 'deepseek', source: 'tenant', kind: 'deepseek', displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: [{ name: 'deepseek.deepseek-chat', backendModel: 'deepseek-chat', egress: true, maxOutputTokens: 8192 }], status: { state: 'untested' } };
 
 describe('规格 054 设置 › 模型', () => {
   it('REQ-MOD-002 成员：由管理员配置、没有添加 / 编辑 / 删除；状态圆点；可能出域；可选默认模型', async () => {
@@ -76,9 +76,28 @@ describe('规格 054 设置 › 模型', () => {
     expect(within(editor).getByText('自定义设置')).toBeTruthy();
     expect(within(editor).getByTestId('provider-cancel').textContent).toContain('取消');
     await userEvent.click(within(editor).getByTestId('provider-save'));
-    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/tp-deepseek')?.body).toEqual({ displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat'] }));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/tp-deepseek')?.body).toEqual({ displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat'], maxOutputTokens: {} }));
     await userEvent.click(within(editor).getByTestId('provider-cancel'));
     await waitFor(() => expect(screen.queryByTestId('provider-editor')).toBeNull());
+  });
+
+  it('2026-11-29 回复上限：模型旁显示生效的上限；编辑时按模型填写（留空为缺省），随模型清单一起保存', async () => {
+    const calls = mockApi({
+      [`GET /api/model-providers?spaceId=${SPACE}`]: { body: { canManage: true, providers: [deepseek, claude], defaultModel: null, spaceDefault: 'claude' } },
+      'PATCH /api/model-providers/tp-deepseek': { body: deepseek },
+    });
+    renderWith(<ModelProviders spaceId={SPACE} />);
+    const row = (await screen.findAllByTestId('provider-row'))[0]!;
+    expect(within(row).getByTestId('model-cap').textContent).toBe('≤8192');
+    await userEvent.click(within(row).getByTestId('row-edit'));
+    const editor = within(row).getByTestId('provider-editor');
+    const field = within(editor).getByTestId('reply-cap');
+    const cap = field.tagName === 'INPUT' ? field : field.querySelector('input')!;
+    expect(cap.getAttribute('placeholder')).toBe('缺省 8192');
+    fireEvent.change(cap, { target: { value: '4096' } });
+    fireEvent.blur(cap);
+    await userEvent.click(within(editor).getByTestId('provider-save'));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/tp-deepseek')?.body).toEqual({ displayName: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat'], maxOutputTokens: { 'deepseek-chat': 4096 } }));
   });
 
   it('REQ-MOD-002 平台行（auth: tenant）：管理员可填本单位的密钥（只写），不能改地址或模型', async () => {
@@ -165,6 +184,6 @@ describe('规格 054 设置 › 模型', () => {
     await userEvent.click(select.querySelector('input')!);
     await userEvent.click(await screen.findByTitle('claude-opus-4-1'));
     await userEvent.click(within(editor).getByTestId('provider-save'));
-    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/claude-gate')?.body).toEqual({ models: ['claude-opus-4-1'] }));
+    await waitFor(() => expect(calls.find((c) => c.key === 'PATCH /api/model-providers/claude-gate')?.body).toEqual({ models: ['claude-opus-4-1'], maxOutputTokens: {} }));
   });
 });

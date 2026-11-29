@@ -91,6 +91,16 @@ describe('REQ-MOD-001 网关接口（规格 013 AC1）', () => {
     expect(usage.at(-1)).toMatchObject({ tenantId: T, model: 'guling-default', backend: 'sim', outcome: 'ok', promptTokens: 5, completionTokens: 1 });
   });
 
+  it('2026-11-29 转发前把回复上限收紧到模型的上限（目录模型按模型名族缺省 8192，平台缺省模型 32768）；未超出的不动', async () => {
+    expect((await post({ model: 'cloud-a', max_completion_tokens: 126_000, max_tokens: 200_000, messages: [{ role: 'user', content: '你好' }] })).status).toBe(200);
+    expect(seen.at(-1)).toMatchObject({ model: 'gpt-x', max_completion_tokens: 8192, max_tokens: 8192 });
+    expect((await post({ model: 'cloud-a', max_completion_tokens: 512, messages: [{ role: 'user', content: '你好' }] })).status).toBe(200);
+    expect(seen.at(-1)).toMatchObject({ max_completion_tokens: 512 });
+    expect(seen.at(-1)).not.toHaveProperty('max_tokens');
+    expect((await post({ model: 'guling-default', max_completion_tokens: 126_000, messages: [{ role: 'user', content: '你好' }] })).status).toBe(200);
+    expect(seen.at(-1)).toMatchObject({ model: 'sim-orchestrator', max_completion_tokens: 32_768 });
+  });
+
   it('streams through unchanged, asking the backend for usage, and meters it', async () => {
     const r = await post({ model: 'cloud-a', stream: true, messages: [{ role: 'user', content: '你好' }] });
     const text = await r.text();

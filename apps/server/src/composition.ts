@@ -32,6 +32,7 @@ import {
   CredentialService,
   DEFAULT_APPROVAL_TIMEOUTS,
   DEFAULT_MODEL,
+  profileReplyCap,
   DomainError,
   EventLog,
   InProcessTodoHub,
@@ -575,12 +576,6 @@ export function remoteLauncher(secret: string, nonprod?: { hosts: Iterable<strin
 
 /** Catalog model names (migration 0007). */
 const MODEL_NAME = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-/**
- * Reply-token cap handed to the kernel for every catalog model. Without one the kernel may ask for the rest of the 128 Ki
- * window, which models with a lower output limit refuse with 400 (2026-11-29, claude-haiku-4-5; details in
- * kernel-surface.md row 3). 32 Ki fits the providers in use; a per-backend limit is a to-do (some endpoints allow 8 Ki).
- */
-const MODEL_MAX_REPLY_TOKENS = 32_768;
 
 export const SERVER_KID = 'server';
 export const DATA_PLANE_KID = 'data-plane';
@@ -808,14 +803,17 @@ export function composeServices(
     const platformModels = (await modelProviderStore.platformModels(tenantId)).filter((n) => rows.has(n));
     // 2026-11-27: a member's own provider models — only in that member's personal instance profile (`memberId` given by the
     // session service for personal instances only; never shared instances); the gateway checks the owner again.
-    const memberModels = memberId === undefined ? [] : (await memberProviderStore.list(tenantId, memberId)).flatMap((r) => r.models.map((bm) => memberModelName(r.id, bm)));
+    const memberRows = memberId === undefined ? [] : (await memberProviderStore.list(tenantId, memberId)).flatMap((r) => r.models.map((bm) => [memberModelName(r.id, bm), { backendModel: bm, maxOutputTokens: r.maxOutputTokens !== undefined && Object.hasOwn(r.maxOutputTokens, bm) ? r.maxOutputTokens[bm] : null }] as const));
+    const memberModels = memberRows.map(([name]) => name);
+    const memberCaps = new Map(memberRows);
     const rest = [...new Set([route.executor, ...presetRoutes, ...extraRoutes, ...providerModels, ...platformModels, ...memberModels].filter((n): n is string => n !== undefined && n !== orchestrator))].toSorted();
     const ids = [orchestrator, ...rest];
     if (ids.some((id) => id !== DEFAULT_MODEL && !MODEL_NAME.test(id))) throw new DomainError('invalid', '空间的模型路由无效');
     // Spec 052: a model accepts images when its catalog row's backend is declared `imageInput` in MODEL_BACKENDS_FILE.
     const imageInput = (id: string) => executorBackends.get(rows.get(id)?.backend ?? '')?.imageInput === true;
     return KernelProfile.parse({
-      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072, maxTokens: MODEL_MAX_REPLY_TOKENS, ...(imageInput(id) ? { imageInput: true } : {}) })), defaultModel: orchestrator },
+      // 2026-11-29: each model's own reply cap (set in 设置 › 模型, else by name family); the gateway clamps to the same.
+      modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: ids.map((id) => ({ id, contextWindow: 131072, maxTokens: profileReplyCap(id, memberCaps.get(id) ?? rows.get(id)), ...(imageInput(id) ? { imageInput: true } : {}) })), defaultModel: orchestrator },
     });
   };
   const kernelVersionFor = async (tenantId: string, spaceId: string) => {
@@ -1022,7 +1020,7 @@ export function composeServices(
   // Spec 024: executors — only in the executor pool (createExecutor answers 503 without an executor host).
   const modelCatalog = new PgModelCatalogStore(db);
   const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean; auth?: 'none' | 'tenant' | 'platform'; imageInput?: boolean }>();
-  const catalogRows = async (tenantId: string) => new Map((await modelCatalog.list(tenantId)).map((m) => [m.name, { egress: m.egress, backend: m.backend }]));
+  const catalogRows = async (tenantId: string) => new Map((await modelCatalog.list(tenantId)).map((m) => [m.name, { egress: m.egress, backend: m.backend, backendModel: m.backendModel, maxOutputTokens: m.maxOutputTokens ?? null }]));
   const executors = runtime.executor === undefined ? undefined : new ExecutorService({
     store: new PgExecutorStore(db),
     sessions: sessionStore,
@@ -1044,9 +1042,10 @@ export function composeServices(
         return p.spaceRoles.get(spaceId) ?? [];
       },
       // Design revision 1: the pool instance's profile lists only the execution model, as its default.
-      executorProfile: async (_tenantId, _spaceId, model) => {
+      executorProfile: async (tenantId, _spaceId, model) => {
         if (model !== DEFAULT_MODEL && !MODEL_NAME.test(model)) throw new DomainError('invalid', '空间的模型路由无效');
-        return KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: model, contextWindow: 131072, maxTokens: MODEL_MAX_REPLY_TOKENS }], defaultModel: model } });
+        const maxTokens = profileReplyCap(model, model === DEFAULT_MODEL ? undefined : (await catalogRows(tenantId)).get(model));
+        return KernelProfile.parse({ modelGateway: { baseUrl: runtime.modelGatewayUrl, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: model, contextWindow: 131072, maxTokens }], defaultModel: model } });
       },
       catalog: catalogRows,
       backends: executorBackends,
@@ -1285,7 +1284,10 @@ export function composeServices(
       recompose: (tenantId, memberId, spaceId, instanceId) => sessions.recomposeAuthoring(tenantId, memberId, spaceId, instanceId).catch((error: unknown) => log({ level: 'warn', event: 'authoring.recompose-failed', tenantId, instanceId, error: String(error).slice(0, 200) })),
       pack: async (tenantId, instanceId, dir) => {
         const live = pool.personalLive(tenantId).find((r) => r.id === instanceId && r.instanceClass === 'authoring');
-        if (live === undefined || personalHosts?.authoringPack === undefined) return { ok: false, code: 'pack-failed', items: [] };
+        if (personalHosts?.authoringPack === undefined) return { ok: false, code: 'pack-failed', items: [] };
+        // The draft lives in the authoring instance's workspace: an instance that is not running (e.g. rebuilt after a
+        // redeploy, or an older session's instance) cannot pack it — said as such instead of a bare `pack-failed`.
+        if (live === undefined) return { ok: false, code: 'pack-instance-unavailable', items: [] };
         return personalHosts.authoringPack(live.host, instanceId, dir, { files: authoringLimits.packMaxFiles, bytes: authoringLimits.packMaxBytes }, authoringLimits.packTimeoutMs);
       },
       scan: async (bytes, sha256) => {
@@ -1428,6 +1430,11 @@ export function composeServices(
     }
     return out;
   };
+  // Spec 056 P1: role names a data tool's role rule may name (`member` plus every space member's roles in the tenant).
+  const tenantRoleNames = async (tenantId: string): Promise<string[]> => {
+    const r = await db.withTenant(tenantId, (t) => t.query<{ roles: string[] | null }>('select array_agg(distinct x) as roles from space_members m, unnest(m.roles) x'));
+    return [...new Set(['member', ...(r.rows[0]?.roles ?? [])])];
+  };
   const dataPluginService = new DataPluginService({
     suite,
     repo: dataRepo,
@@ -1452,6 +1459,7 @@ export function composeServices(
         'select exists (select 1 from spaces where id = $1) as exists, (select array_agg(distinct x) from space_members m, unnest(m.roles) x where m.space_id = $1) as roles', [spaceId]));
       return r.rows[0]?.exists === true ? [...new Set(['member', ...(r.rows[0]!.roles ?? [])])] : undefined;
     },
+    tenantRoleNames,
     sessionOwner: async (tenantId, sessionId) => (await sessionStore.get(tenantId, sessionId).catch(() => undefined))?.memberId,
     // Spec 045: the console's space views (all spaces, disabled included; space disables by root package name).
     spaceDirectory: async (tenantId, limit, disablesLimit) => db.withTenant(tenantId, async (t) => ({
@@ -1582,6 +1590,7 @@ export function composeServices(
     installs: (p, f) => installsAdmin.list(p, f),
     dataPlugins: async (p, spaceId) => (await dataPluginService.forSpace(p, spaceId)) as never,
     connectors: (p, spaceId) => plugins.listPlugins(p, spaceId),
+    roleNames: tenantRoleNames,
   });
   return {
     db,

@@ -297,11 +297,12 @@ describe(`DSH ${VERSION} 模型凭据与模型端拒绝（规格 013，接触面
 });
 
 describe(`DSH ${VERSION} 回复长度上限`, () => {
-  it('REQ-MOD-001 profile 的 maxTokens 限定请求的 max_completion_tokens（缺省时为上下文余量，超出部分模型的输出上限）', async () => {
+  // 2026-11-29: caps are per model (8192 for a deepseek-chat-type model next to a 64000 one) — the default model's own applies.
+  it('REQ-MOD-001 profile 的 maxTokens 限定请求的 max_completion_tokens（缺省时为上下文余量，超出部分模型的输出上限）；按模型各自生效', async () => {
     const sim = await startSimModel();
     try {
       const rootDir = tempRoot('max-tokens');
-      const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator', contextWindow: 131072, maxTokens: 32768 }], defaultModel: 'sim-orchestrator' } });
+      const profile = KernelProfile.parse({ modelGateway: { baseUrl: sim.url, apiKeyEnv: 'GULING_MODEL_KEY', models: [{ id: 'sim-orchestrator', contextWindow: 131072, maxTokens: 8192 }, { id: 'sim-wide', contextWindow: 131072, maxTokens: 64000 }], defaultModel: 'sim-orchestrator' } });
       const adapter = newAdapter();
       const channel = launchLocal(withInstanceSecrets(adapter.plan({ instanceId: 'max-tokens-1', profile }), { GULING_MODEL_KEY: 'k' }), { rootDir, secrets: {}, ...policy });
       const driver = await adapter.connect(channel, profile);
@@ -312,7 +313,9 @@ describe(`DSH ${VERSION} 回复长度上限`, () => {
       await driver.prompt(s.sessionId, '[[say:max-tokens]]');
       const asked = sim.requests.slice(before).map((r) => (r.body as { max_completion_tokens?: number; max_tokens?: number }).max_completion_tokens ?? (r.body as { max_tokens?: number }).max_tokens);
       expect(asked.length).toBeGreaterThan(0);
-      for (const n of asked) expect(n).toBeLessThanOrEqual(32768);
+      for (const n of asked) expect(n).toBeLessThanOrEqual(8192);
+      // The default model's own cap (not the other model's 64000, not the context remainder).
+      expect(asked).toContain(8192);
       await driver.shutdown();
     } finally {
       await sim.close();

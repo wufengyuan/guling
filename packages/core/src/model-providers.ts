@@ -5,6 +5,7 @@
 import { directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, can, type Principal } from './authz.ts';
 import { possiblyEgress, type ModelCatalogStore, type ModelEntry } from './console.ts';
+import { MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS, effectiveMaxOutputTokens, outputTokensOk } from './model-output-limits.ts';
 import { DomainError } from './errors.ts';
 import { CONTROL, ID_BASE, MAX_PROVIDER_MODELS, MEMBER_PROVIDER_ID, MEMBER_PROVIDER_PREFIX, MODEL_NAME, isMemberBackend, memberBackend, memberKeyName, memberModelName, overrideKeyName, PROVIDER_BACKEND_PREFIX, PROVIDER_ID, PROVIDER_KINDS, isProviderBackend, providerBackend, providerKeyRef, providerModelName, providerUrlProblem, type ProviderKind } from './model-provider-rules.ts';
 
@@ -20,6 +21,12 @@ export const MAX_MEMBER_PROVIDERS = 20;
 /** 8–4096 characters, no whitespace or control characters (the `secrets:model-key` rule, relaxed in length). */
 export const apiKeyOk = (v: unknown): v is string => typeof v === 'string' && v.length >= 8 && v.length <= 4096 && !/[\s\p{Cc}\p{Cf}]/u.test(v);
 const modelIdOk = (m: unknown): m is string => typeof m === 'string' && m.length >= 1 && m.length <= 128 && !/[\s]/.test(m) && !CONTROL.test(m);
+/** A model's view of its reply cap (2026-11-29). */
+const capView = (set: number | null | undefined, backendModel: string) => ({ maxOutputTokens: effectiveMaxOutputTokens(set, backendModel), ...(outputTokensOk(set) ? { maxOutputTokensSet: true } : {}) });
+/** A model's own cap in a caps map (own properties only: model names such as `constructor` are valid). */
+const capIn = (caps: Record<string, number> | undefined, bm: string): number | null => (caps !== undefined && Object.hasOwn(caps, bm) ? caps[bm]! : null);
+/** The reply caps of a member provider's models, only those still listed. */
+const capsFor = (caps: Record<string, number> | undefined, models: readonly string[]): Record<string, number> => Object.fromEntries(Object.entries(caps ?? {}).filter(([bm, n]) => models.includes(bm) && outputTokensOk(n)));
 
 /** A label for the catalog models of a deployment backend (spec 054: `claude` via `claude-gate` → "anthropic / Claude"). */
 export function platformProviderLabel(backend: string, backendModels: readonly string[]): string {
@@ -76,6 +83,8 @@ export interface MemberProviderRecord {
   baseUrl: string;
   /** Backend model names. */
   models: string[];
+  /** 2026-11-29 (migration 0062): reply caps set per backend model name (absent: the name-family default). */
+  maxOutputTokens?: Record<string, number>;
   keyVersion: number;
   updatedAt: Date;
 }
@@ -84,8 +93,9 @@ export interface MemberProviderStore {
   list(tenantId: string, memberId: string): Promise<MemberProviderRecord[]>;
   /** `for update` inside the caller's transaction. */
   lock(tenantId: string, memberId: string, id: string): Promise<MemberProviderRecord | undefined>;
-  insert(tenantId: string, memberId: string, r: { id: string; kind: ProviderKind; displayName: string; baseUrl: string; models: string[] }): Promise<MemberProviderRecord>;
-  update(tenantId: string, memberId: string, id: string, patch: { displayName?: string; baseUrl?: string; models?: string[]; bumpKey?: boolean }): Promise<MemberProviderRecord>;
+  insert(tenantId: string, memberId: string, r: { id: string; kind: ProviderKind; displayName: string; baseUrl: string; models: string[]; maxOutputTokens?: Record<string, number> }): Promise<MemberProviderRecord>;
+  /** `maxOutputTokens` (2026-11-29): replaces the whole map when given. */
+  update(tenantId: string, memberId: string, id: string, patch: { displayName?: string; baseUrl?: string; models?: string[]; maxOutputTokens?: Record<string, number>; bumpKey?: boolean }): Promise<MemberProviderRecord>;
   remove(tenantId: string, memberId: string, id: string): Promise<void>;
 }
 /** OpenBao `kv/guling/<tenant>/models/<name>` (field `apiKey`): write and delete only — never read. Errors never carry the key. */
@@ -116,6 +126,9 @@ export interface ProviderModelView {
   egress: boolean;
   /** Platform rows: added in 设置 › 模型 (the admin may remove it there). */
   custom?: boolean;
+  /** 2026-11-29: the reply cap in force (tokens) and whether it was set here (else the name-family default). */
+  maxOutputTokens: number;
+  maxOutputTokensSet?: boolean;
 }
 export interface ProviderView {
   key: string;
@@ -235,12 +248,9 @@ export class ModelProviderService {
     };
     // Members see only what their space's sessions may use; admins see everything of the tenant.
     const visible = (m: ModelEntry) => canManage || available === undefined || available.ids.includes(m.name);
-    const modelView = (m: ModelEntry): ProviderModelView => ({ name: m.name, backendModel: m.backendModel, egress: isProviderBackend(m.backend) || possiblyEgress(m, this.d.backends), ...(custom.has(m.name) ? { custom: true } : {}) });
+    const modelView = (m: ModelEntry): ProviderModelView => ({ name: m.name, backendModel: m.backendModel, egress: isProviderBackend(m.backend) || possiblyEgress(m, this.d.backends), ...(custom.has(m.name) ? { custom: true } : {}), ...capView(m.maxOutputTokens, m.backendModel) });
     const out: ProviderView[] = [];
-    for (const r of own) {
-      const key = memberBackend(r.id);
-      out.push({ key, id: r.id, source: 'personal', kind: r.kind, displayName: r.displayName, baseUrl: r.baseUrl, models: r.models.map((bm) => ({ name: memberModelName(r.id, bm), backendModel: bm, egress: true })), status: statusOf(key), updatedAt: r.updatedAt.toISOString() });
-    }
+    for (const r of own) out.push(this.personalView(r, statusOf(memberBackend(r.id))));
     for (const r of providers) {
       const key = providerBackend(r.id);
       const models = catalog.filter((m) => m.backend === key && visible(m)).map(modelView);
@@ -261,6 +271,22 @@ export class ModelProviderService {
     return [...new Set(models)];
   }
 
+  /**
+   * 2026-11-29: reply caps by backend model name — every key one of `models`, every value an integer within the bounds.
+   * Undefined: not given (stored values are kept).
+   */
+  private checkCaps(v: unknown, models: readonly string[]): Record<string, number> | undefined {
+    if (v === undefined) return undefined;
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw invalid('回复上限须按模型名给出');
+    const entries = Object.entries(v as Record<string, unknown>);
+    for (const [bm, n] of entries) {
+      if (!models.includes(bm)) throw invalid(`回复上限中的模型 ${bm.slice(0, 64)} 不在模型清单中`);
+      if (!outputTokensOk(n)) throw invalid(`回复上限须为 ${MIN_OUTPUT_TOKENS}–${MAX_OUTPUT_TOKENS} 之间的整数（token）`);
+    }
+    // fromEntries defines own properties (a `__proto__` model name is a key, not the prototype).
+    return Object.fromEntries(entries) as Record<string, number>;
+  }
+
   private checkName(v: unknown): string {
     const name = typeof v === 'string' ? v.trim() : '';
     if (name.length < 1 || name.length > 64 || CONTROL.test(name)) throw invalid('显示名为 1–64 个字符');
@@ -278,7 +304,7 @@ export class ModelProviderService {
    * The provider's catalog rows follow `models` (backend model names): new ones are added, missing ones removed unless a
    * space routes to them (409 provider-in-use). A name taken by another catalog entry is refused (409 provider-exists).
    */
-  private async syncModels(p: Principal, id: string, models: string[]): Promise<{ added: number; removed: number }> {
+  private async syncModels(p: Principal, id: string, models: string[], caps?: Record<string, number>): Promise<{ added: number; removed: number; capsChanged: number }> {
     const key = providerBackend(id);
     const catalog = await this.d.catalog.list(p.tenantId);
     const mine = catalog.filter((m) => m.backend === key);
@@ -298,14 +324,19 @@ export class ModelProviderService {
       removed++;
     }
     let added = 0;
+    let capsChanged = 0;
     for (const [name, bm] of wanted) {
       const existing = catalog.find((m) => m.name === name);
       if (existing !== undefined && existing.backend !== key) throw new DomainError('conflict', `模型目录中已有 ${name}`, { publicCode: 'provider-exists' });
-      if (existing !== undefined && existing.backendModel === bm) continue;
-      await this.d.catalog.upsert(p.tenantId, { name, backend: key, backendModel: bm, egress: true, keyRef: providerKeyRef(p.tenantId, id) }, p.memberId);
-      added++;
+      // 2026-11-29: `caps` given → every model's cap follows it (unlisted: the default); absent → stored caps are kept.
+      const cap = caps === undefined ? undefined : capIn(caps, bm);
+      const same = existing !== undefined && existing.backendModel === bm;
+      if (same && (cap === undefined || (existing.maxOutputTokens ?? null) === cap)) continue;
+      await this.d.catalog.upsert(p.tenantId, { name, backend: key, backendModel: bm, egress: true, keyRef: providerKeyRef(p.tenantId, id), ...(cap === undefined ? {} : { maxOutputTokens: cap }) }, p.memberId);
+      if (same) capsChanged++;
+      else added++;
     }
-    return { added, removed };
+    return { added, removed, capsChanged };
   }
 
   /**
@@ -321,7 +352,7 @@ export class ModelProviderService {
     return spaces.map((x) => x.id);
   }
 
-  async create(p: Principal, input: { scope?: unknown; kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+  async create(p: Principal, input: { scope?: unknown; kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; maxOutputTokens?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
     if (input.scope === 'personal') return this.createPersonal(p, input);
     if (input.scope !== undefined && input.scope !== 'tenant') throw invalid('范围必须是 tenant 或 personal');
     authorize(p, 'model.manage');
@@ -332,6 +363,7 @@ export class ModelProviderService {
     if (!apiKeyOk(input.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
     const apiKey = input.apiKey;
     const models = this.checkModels(input.models);
+    const caps = this.checkCaps(input.maxOutputTokens, models);
     const keys = this.d.keys;
     if (keys === undefined) throw keyStoreUnavailable();
     const affected = await this.confirmSpaces(p, models.length, input.confirmEgress);
@@ -342,8 +374,8 @@ export class ModelProviderService {
       for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
       if (!PROVIDER_ID.test(id)) throw invalid('提供商过多');
       const row = await this.d.store.insert(p.tenantId, { id, kind, displayName, baseUrl }, p.memberId);
-      const sync = await this.syncModels(p, id, models);
-      await this.record(p, 'model-provider.created', providerBackend(id), { id, kind, displayName, host: hostOf(baseUrl), models: sync.added, ...(affected.length > 0 ? { affectedSpaces: affected } : {}) });
+      const sync = await this.syncModels(p, id, models, caps);
+      await this.record(p, 'model-provider.created', providerBackend(id), { id, kind, displayName, host: hostOf(baseUrl), models: sync.added, ...(caps === undefined || Object.keys(caps).length === 0 ? {} : { maxOutputTokens: caps }), ...(affected.length > 0 ? { affectedSpaces: affected } : {}) });
       // Last: a failed write rolls the provider row and the audit back. The key never leaves this call.
       try {
         await keys.write(p.tenantId, providerBackend(id), apiKey);
@@ -384,10 +416,10 @@ export class ModelProviderService {
 
   private personalView(r: MemberProviderRecord, status: ProviderView['status']): ProviderView {
     const key = memberBackend(r.id);
-    return { key, id: r.id, source: 'personal', kind: r.kind, displayName: r.displayName, baseUrl: r.baseUrl, models: r.models.map((bm) => ({ name: memberModelName(r.id, bm), backendModel: bm, egress: true })), status, updatedAt: r.updatedAt.toISOString() };
+    return { key, id: r.id, source: 'personal', kind: r.kind, displayName: r.displayName, baseUrl: r.baseUrl, models: r.models.map((bm) => ({ name: memberModelName(r.id, bm), backendModel: bm, egress: true, ...capView(capIn(r.maxOutputTokens, bm), bm) })), status, updatedAt: r.updatedAt.toISOString() };
   }
 
-  private async createPersonal(p: Principal, input: { kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown }): Promise<ProviderView> {
+  private async createPersonal(p: Principal, input: { kind?: unknown; displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; maxOutputTokens?: unknown }): Promise<ProviderView> {
     const members = this.membersOrUnavailable();
     if (typeof input.kind !== 'string' || !(PROVIDER_KINDS as readonly string[]).includes(input.kind)) throw invalid('类型必须是 OpenAI 兼容、Anthropic 兼容或 DeepSeek');
     const kind = input.kind as ProviderKind;
@@ -396,6 +428,7 @@ export class ModelProviderService {
     if (!apiKeyOk(input.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
     const apiKey = input.apiKey;
     const models = this.checkModels(input.models);
+    const caps = this.checkCaps(input.maxOutputTokens, models) ?? {};
     const keys = this.d.keys;
     if (keys === undefined) throw keyStoreUnavailable();
     if ((await members.list(p.tenantId, p.memberId)).length >= MAX_MEMBER_PROVIDERS) throw invalid(`每人最多 ${MAX_MEMBER_PROVIDERS} 个个人模型提供商`);
@@ -405,8 +438,8 @@ export class ModelProviderService {
     const created = await this.tx.inTenant(p.tenantId, async () => {
       // Security review L5: counted again inside the transaction.
       if ((await members.list(p.tenantId, p.memberId)).length >= MAX_MEMBER_PROVIDERS) throw invalid(`每人最多 ${MAX_MEMBER_PROVIDERS} 个个人模型提供商`);
-      const row = await members.insert(p.tenantId, p.memberId, { id, kind, displayName, baseUrl, models });
-      await this.record(p, 'model-provider.created', memberBackend(id), { scope: 'member', id, kind, displayName, host: hostOf(baseUrl), models: models.length });
+      const row = await members.insert(p.tenantId, p.memberId, { id, kind, displayName, baseUrl, models, maxOutputTokens: caps });
+      await this.record(p, 'model-provider.created', memberBackend(id), { scope: 'member', id, kind, displayName, host: hostOf(baseUrl), models: models.length, ...(Object.keys(caps).length === 0 ? {} : { maxOutputTokens: caps }) });
       // Last: a failed write rolls the provider row and the audit back. The key never leaves this call.
       try {
         await keys.write(p.tenantId, memberKeyName(id), apiKey);
@@ -419,7 +452,7 @@ export class ModelProviderService {
     return this.personalView(created, { state: 'untested' });
   }
 
-  private async updatePersonal(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown }): Promise<ProviderView> {
+  private async updatePersonal(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; maxOutputTokens?: unknown }): Promise<ProviderView> {
     const members = this.membersOrUnavailable();
     const current = await this.ownProvider(p, key);
     const id = current.id;
@@ -429,6 +462,9 @@ export class ModelProviderService {
     if (rekey && !apiKeyOk(patch.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
     const models = patch.models === undefined ? undefined : this.checkModels(patch.models);
     if (models !== undefined) this.memberModels(id, models);
+    // 2026-11-29: given → replaces the map; models changed without it → the caps of the remaining models are kept.
+    const given = this.checkCaps(patch.maxOutputTokens, models ?? current.models);
+    const caps = given ?? (models === undefined ? undefined : capsFor(current.maxOutputTokens, models));
     const keys = this.d.keys;
     if (rekey && keys === undefined) throw keyStoreUnavailable();
     if (baseUrl !== undefined && originOf(baseUrl) !== originOf(current.baseUrl) && !rekey) throw keyRequired();
@@ -436,9 +472,10 @@ export class ModelProviderService {
       const before = await members.lock(p.tenantId, p.memberId, id);
       if (before === undefined) throw notFound();
       if (baseUrl !== undefined && originOf(baseUrl) !== originOf(before.baseUrl) && !rekey) throw keyRequired();
-      const row = await members.update(p.tenantId, p.memberId, id, { ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { baseUrl }), ...(models === undefined ? {} : { models }), ...(rekey ? { bumpKey: true } : {}) });
+      if (given !== undefined && models === undefined && Object.keys(given).some((bm) => !before.models.includes(bm))) throw invalid('回复上限中的模型不在模型清单中');
+      const row = await members.update(p.tenantId, p.memberId, id, { ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { baseUrl }), ...(models === undefined ? {} : { models }), ...(caps === undefined ? {} : { maxOutputTokens: caps }), ...(rekey ? { bumpKey: true } : {}) });
       if (baseUrl !== undefined || rekey) await this.d.store.removeStatus(p.tenantId, key);
-      await this.record(p, 'model-provider.updated', key, { scope: 'member', id, ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { host: hostOf(baseUrl) }), keyChanged: rekey, ...(models === undefined ? {} : { models: models.length }) }, { displayName: before.displayName, host: hostOf(before.baseUrl), models: before.models.length });
+      await this.record(p, 'model-provider.updated', key, { scope: 'member', id, ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { host: hostOf(baseUrl) }), keyChanged: rekey, ...(models === undefined ? {} : { models: models.length }), ...(given === undefined ? {} : { maxOutputTokens: given }) }, { displayName: before.displayName, host: hostOf(before.baseUrl), models: before.models.length });
       if (rekey) {
         try {
           await keys!.write(p.tenantId, memberKeyName(id), patch.apiKey as string);
@@ -535,25 +572,28 @@ export class ModelProviderService {
    * uses it in place of the catalog key_ref from the next request on (versioned). `auth: platform` keys are the platform
    * admin's (`pnpm secrets:platform`, read by the gateway at start-up) and are refused here.
    */
-  private async overrideKey(p: Principal, backend: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+  private async overrideKey(p: Principal, backend: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; maxOutputTokens?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
     const rows = BACKEND.test(backend) ? (await this.d.catalog.list(p.tenantId)).filter((m) => m.backend === backend) : [];
     if (rows.length === 0) throw notFound();
     if (patch.displayName !== undefined || patch.baseUrl !== undefined) throw new DomainError('invalid', '平台提供的模型只能修改本单位使用的 API 密钥与添加的模型', { publicCode: 'provider-managed' });
     const rekey = patch.apiKey !== undefined && patch.apiKey !== '';
     if (rekey && !this.keyEditable(backend)) throw new DomainError('invalid', '该平台提供商的密钥由平台管理员配置，不能在此修改', { publicCode: 'provider-managed' });
     if (rekey && !apiKeyOk(patch.apiKey)) throw invalid('API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符');
+    // 2026-11-29: reply caps are set for the models added here, sent with their list.
+    if (patch.maxOutputTokens !== undefined && patch.models === undefined) throw invalid('回复上限须与添加的模型清单一起提交');
     if (!rekey && patch.models === undefined) throw invalid(this.keyEditable(backend) ? 'API 密钥为 8–4096 个字符，不含空格、换行等空白或控制字符' : '没有要保存的修改');
     // Security review 2026-11-27 M2: only a backend whose key is the tenant's (`auth: tenant`) — never new models on the
     // platform's own key.
     if (patch.models !== undefined && !this.keyEditable(backend)) throw new DomainError('invalid', '该平台提供商的模型由平台管理员配置，不能在此添加', { publicCode: 'provider-managed' });
     const models = patch.models === undefined ? undefined : this.checkModels(patch.models);
+    const caps = models === undefined ? undefined : this.checkCaps(patch.maxOutputTokens, models);
     const keys = this.d.keys;
     if (rekey && keys === undefined) throw keyStoreUnavailable();
     // 2026-11-27: models added here run on the same backend with the same key (the tenant's override when set).
-    const plan = models === undefined ? undefined : await this.planPlatformModels(p, backend, rows, models);
+    const plan = models === undefined ? undefined : await this.planPlatformModels(p, backend, rows, models, caps);
     const affected = plan === undefined || plan.add.length === 0 || !plan.egress ? [] : await this.confirmSpaces(p, plan.add.length, patch.confirmEgress);
     await this.tx.inTenant(p.tenantId, async () => {
-      if (plan !== undefined && (plan.add.length > 0 || plan.remove.length > 0)) {
+      if (plan !== undefined && (plan.add.length > 0 || plan.remove.length > 0 || plan.caps.length > 0)) {
         for (const name of plan.remove) {
           const spaces = await this.d.catalog.referencedBy(p.tenantId, name);
           if (spaces.length > 0) throw new DomainError('conflict', `模型 ${name} 正被空间的模型路由引用，请先修改这些空间的配置`, { publicCode: 'provider-in-use', details: spaces.map((x) => `${x.name}（${x.id}）`) });
@@ -561,10 +601,12 @@ export class ModelProviderService {
           await this.d.catalog.remove(p.tenantId, name);
         }
         for (const m of plan.add) {
-          await this.d.catalog.upsert(p.tenantId, { name: m.name, backend, backendModel: m.backendModel, egress: plan.egress, keyRef: plan.keyRef }, p.memberId);
+          await this.d.catalog.upsert(p.tenantId, { name: m.name, backend, backendModel: m.backendModel, egress: plan.egress, keyRef: plan.keyRef, ...(m.maxOutputTokens === undefined ? {} : { maxOutputTokens: m.maxOutputTokens }) }, p.memberId);
           await this.d.store.addPlatformModel(p.tenantId, m.name, p.memberId);
         }
-        await this.record(p, 'model-provider.updated', backend, { backend, modelsAdded: plan.add.length, modelsRemoved: plan.remove.length, ...(affected.length > 0 ? { affectedSpaces: affected } : {}) });
+        // 2026-11-29: a changed reply cap of a model added here (same row otherwise).
+        for (const m of plan.caps) await this.d.catalog.upsert(p.tenantId, { ...m.row, maxOutputTokens: m.maxOutputTokens }, p.memberId);
+        await this.record(p, 'model-provider.updated', backend, { backend, modelsAdded: plan.add.length, modelsRemoved: plan.remove.length, ...(caps === undefined ? {} : { maxOutputTokens: caps }), ...(affected.length > 0 ? { affectedSpaces: affected } : {}) });
       }
       if (rekey) {
         await this.d.store.setBackendKey(p.tenantId, backend, p.memberId);
@@ -587,35 +629,44 @@ export class ModelProviderService {
    * 2026-11-27: the models added to a platform row follow `models` (backend model names). Rows the platform configured
    * (console catalogue) are never touched; a name another catalogue entry holds is refused (409 provider-exists).
    */
-  private async planPlatformModels(p: Principal, backend: string, rows: ModelEntry[], models: string[]): Promise<{ add: { name: string; backendModel: string }[]; remove: string[]; egress: boolean; keyRef: string | null }> {
+  private async planPlatformModels(p: Principal, backend: string, rows: ModelEntry[], models: string[], caps?: Record<string, number>): Promise<{ add: { name: string; backendModel: string; maxOutputTokens?: number | null }[]; remove: string[]; caps: { row: Omit<ModelEntry, 'updatedAt' | 'maxOutputTokens'>; maxOutputTokens: number | null }[]; egress: boolean; keyRef: string | null }> {
     const [catalog, added] = await Promise.all([this.d.catalog.list(p.tenantId), this.d.store.platformModels(p.tenantId)]);
     const custom = new Set(added);
     const configured = new Set(rows.filter((m) => !custom.has(m.name)).map((m) => m.backendModel));
     const mine = rows.filter((m) => custom.has(m.name));
     const wanted = new Map<string, string>();
     for (const bm of models) {
-      if (configured.has(bm)) continue;
+      if (configured.has(bm)) {
+        // The platform's own rows keep the platform's caps (only models added here are set here).
+        if (capIn(caps, bm) !== null) throw invalid(`模型 ${bm.slice(0, 64)} 由平台配置，不能在此设置回复上限`);
+        continue;
+      }
       const name = platformModelName(bm);
       if (!MODEL_NAME.test(name) || name === 'guling-default' || name.startsWith(MEMBER_PROVIDER_PREFIX)) throw invalid(`模型名 ${bm.slice(0, 64)} 无法转为目录名`);
       if (wanted.has(name) && wanted.get(name) !== bm) throw invalid(`模型 ${bm.slice(0, 64)} 与 ${wanted.get(name)!.slice(0, 64)} 的目录名相同`);
       wanted.set(name, bm);
     }
     const remove = mine.filter((m) => wanted.get(m.name) !== m.backendModel).map((m) => m.name);
-    const add: { name: string; backendModel: string }[] = [];
+    const add: { name: string; backendModel: string; maxOutputTokens?: number | null }[] = [];
+    const changed: { row: Omit<ModelEntry, 'updatedAt' | 'maxOutputTokens'>; maxOutputTokens: number | null }[] = [];
     for (const [name, bm] of wanted) {
       const existing = catalog.find((m) => m.name === name);
-      if (existing !== undefined && existing.backend === backend && existing.backendModel === bm && custom.has(name)) continue;
+      const cap = caps === undefined ? undefined : capIn(caps, bm);
+      if (existing !== undefined && existing.backend === backend && existing.backendModel === bm && custom.has(name)) {
+        if (cap !== undefined && (existing.maxOutputTokens ?? null) !== cap) changed.push({ row: { name, backend, backendModel: bm, egress: existing.egress, keyRef: existing.keyRef }, maxOutputTokens: cap });
+        continue;
+      }
       if (existing !== undefined) throw new DomainError('conflict', `模型目录中已有 ${name}`, { publicCode: 'provider-exists' });
-      add.push({ name, backendModel: bm });
+      add.push({ name, backendModel: bm, ...(cap === undefined ? {} : { maxOutputTokens: cap }) });
     }
     const meta = this.d.backends?.get(backend);
     const egress = rows.some((m) => m.egress) || meta?.egress !== false;
     // The same key as the row: `auth: tenant` → the rows' key reference (or the tenant's override path); otherwise none.
     const keyRef = meta?.auth === 'platform' || meta?.auth === 'none' ? null : (rows.find((m) => m.keyRef !== null)?.keyRef ?? (meta?.auth === 'tenant' ? `openbao:kv/guling/${p.tenantId}/models/${overrideKeyName(backend)}` : null));
-    return { add, remove, egress, keyRef };
+    return { add, remove, caps: changed, egress, keyRef };
   }
 
-  async update(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
+  async update(p: Principal, key: string, patch: { displayName?: unknown; baseUrl?: unknown; apiKey?: unknown; models?: unknown; maxOutputTokens?: unknown; confirmEgress?: unknown }): Promise<ProviderView> {
     if (isMemberBackend(key)) return this.updatePersonal(p, key, patch);
     authorize(p, 'model.manage');
     if (!isProviderBackend(key)) return this.overrideKey(p, key, patch);
@@ -631,18 +682,21 @@ export class ModelProviderService {
     if (current === undefined) throw notFound();
     // Security review M2: the stored key never follows the provider to another origin — a new address needs a new key.
     if (baseUrl !== undefined && originOf(baseUrl) !== originOf(current.baseUrl) && !rekey) throw new DomainError('invalid', '修改了 Base URL 的主机，请同时重新填写 API 密钥', { publicCode: 'provider-key-required' });
-    const existing = new Set((await this.d.catalog.list(p.tenantId)).filter((m) => m.backend === providerBackend(id)).map((m) => m.backendModel));
+    const currentModels = (await this.d.catalog.list(p.tenantId)).filter((m) => m.backend === providerBackend(id)).map((m) => m.backendModel);
+    const existing = new Set(currentModels);
+    // 2026-11-29: reply caps of the provider's models (the new list when given, else the current one).
+    const caps = this.checkCaps(patch.maxOutputTokens, models ?? currentModels);
     const affected = await this.confirmSpaces(p, (models ?? []).filter((m) => !existing.has(m)).length, patch.confirmEgress);
     await this.tx.inTenant(p.tenantId, async () => {
       const before = await this.d.store.lock(p.tenantId, id);
       if (before === undefined) throw notFound();
       if (baseUrl !== undefined && originOf(baseUrl) !== originOf(before.baseUrl) && !rekey) throw new DomainError('invalid', '修改了 Base URL 的主机，请同时重新填写 API 密钥', { publicCode: 'provider-key-required' });
       if (displayName !== undefined || baseUrl !== undefined || rekey) await this.d.store.update(p.tenantId, id, { ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { baseUrl }), ...(rekey ? { bumpKey: true } : {}) }, p.memberId);
-      const sync = models === undefined ? undefined : await this.syncModels(p, id, models);
+      const sync = models === undefined && caps === undefined ? undefined : await this.syncModels(p, id, models ?? currentModels, caps);
       // A new address or key makes the last test meaningless: the dot turns red until tested again.
       if (baseUrl !== undefined || rekey) await this.d.store.removeStatus(p.tenantId, providerBackend(id));
       await this.record(p, 'model-provider.updated', providerBackend(id), {
-        id, ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { host: hostOf(baseUrl) }), keyChanged: rekey, ...(sync === undefined ? {} : { modelsAdded: sync.added, modelsRemoved: sync.removed }), ...(affected.length > 0 ? { affectedSpaces: affected } : {}),
+        id, ...(displayName === undefined ? {} : { displayName }), ...(baseUrl === undefined ? {} : { host: hostOf(baseUrl) }), keyChanged: rekey, ...(sync === undefined ? {} : { modelsAdded: sync.added, modelsRemoved: sync.removed }), ...(caps === undefined ? {} : { maxOutputTokens: caps }), ...(affected.length > 0 ? { affectedSpaces: affected } : {}),
       }, { displayName: before.displayName, host: hostOf(before.baseUrl) });
       if (rekey) {
         try {

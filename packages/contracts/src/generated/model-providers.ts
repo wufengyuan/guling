@@ -143,6 +143,13 @@ export interface components {
             baseUrl: string;
             apiKey: string;
             models?: string[];
+            /** @description 回复上限（2026-11-29）：按后端模型名给出每个模型一次回复最多的 token 数（键须在 `models` 中）；未列出的模型按模型名族的缺省
+             *     （Claude Haiku 4.5 为 64000，其他 Claude 为 32000，deepseek-chat 为 8192，未知为 8192）。编辑时给出即整体替换，不给则保留。
+             *     平台提供的行只接受在此添加的模型，且须与 `models` 一起提交。
+             *      */
+            maxOutputTokens?: {
+                [key: string]: number;
+            };
             /** @description 确认新增的模型可被本单位各空间选用（否则 409 egress-confirmation-required） */
             confirmEgress?: boolean;
         };
@@ -151,6 +158,13 @@ export interface components {
             baseUrl?: string;
             apiKey?: string;
             models?: string[];
+            /** @description 回复上限（2026-11-29）：按后端模型名给出每个模型一次回复最多的 token 数（键须在 `models` 中）；未列出的模型按模型名族的缺省
+             *     （Claude Haiku 4.5 为 64000，其他 Claude 为 32000，deepseek-chat 为 8192，未知为 8192）。编辑时给出即整体替换，不给则保留。
+             *     平台提供的行只接受在此添加的模型，且须与 `models` 一起提交。
+             *      */
+            maxOutputTokens?: {
+                [key: string]: number;
+            };
             confirmEgress?: boolean;
         };
         ProviderStatus: {
@@ -168,6 +182,10 @@ export interface components {
             egress: boolean;
             /** @description 平台提供的行：在"设置 › 模型"中添加的模型（可在此删除） */
             custom?: boolean;
+            /** @description 生效的回复上限（token；2026-11-29）：设置的值，未设置时为按模型名族的缺省。内核按它请求，模型网关转发前把 max_tokens / max_completion_tokens 收紧到它 */
+            maxOutputTokens: number;
+            /** @description 回复上限是在"设置 › 模型"中设置的（否则为缺省） */
+            maxOutputTokensSet?: boolean;
         };
         ModelProvider: {
             /** @description 提供商键（tp-<id>、部署后端名或本人的 mp-<id>） */

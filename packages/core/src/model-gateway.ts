@@ -7,6 +7,7 @@ import type { AuditSink } from './audit.ts';
 import { AliasCheckFailed, EgressAliases, sortedJson } from './egress-alias.ts';
 import { combinePlan, planScan, scanText, type EgressHit, type IdentifierFormat, type TextHits } from './egress-guard.ts';
 import type { BackendAuth, BackendKind } from './model-backends.ts';
+import { DEFAULT_MODEL_MAX_OUTPUT_TOKENS, UNKNOWN_MODEL_MAX_OUTPUT_TOKENS, effectiveMaxOutputTokens } from './model-output-limits.ts';
 import { isMemberBackend, isMemberKeyRef, isProviderBackend, providerUrlProblem } from './model-provider-rules.ts';
 import { ScopedCache, scopeKey } from './review-cache.ts';
 import { ReviewFailed, SUPERVISOR_PROMPT_VERSION, type UnitVerdict } from './review-supervisor.ts';
@@ -14,6 +15,16 @@ import { UnitCollector } from './review-units.ts';
 import { identifierRefusalMessage } from './turn-failure.ts';
 
 export const DEFAULT_MODEL = 'guling-default';
+
+/**
+ * 2026-11-29: the reply cap a kernel profile gives a model id — the platform default model's for `guling-default`, else
+ * the catalogue row's or member provider model's (set value or name-family default); a name without a row gets the
+ * conservative unknown default. The gateway clamps to the same value (ResolvedRoute.maxOutputTokens).
+ */
+export function profileReplyCap(id: string, row: { backendModel: string; maxOutputTokens?: number | null } | undefined): number {
+  if (id === DEFAULT_MODEL) return DEFAULT_MODEL_MAX_OUTPUT_TOKENS;
+  return row === undefined ? UNKNOWN_MODEL_MAX_OUTPUT_TOKENS : effectiveMaxOutputTokens(row.maxOutputTokens, row.backendModel);
+}
 
 export interface ModelRoute {
   backend: string;
@@ -26,6 +37,8 @@ export interface ModelRoute {
   provider?: TenantProvider;
   /** Spec 054 (2026-11-27): a member's own provider model (`mp-` backend) — the only member whose personal instance may use it. */
   owner?: string;
+  /** 2026-11-29: the reply cap set for the model (null / absent: the name-family default). */
+  maxOutputTokens?: number | null;
 }
 /** Spec 054: a tenant-added model provider as the gateway uses it — always egress, key on the tenant's own path. */
 export interface TenantProvider {
@@ -166,6 +179,11 @@ export interface ResolvedRoute {
   keyVersion?: number;
   /** Spec 054: a tenant provider route — its URL (checked again here) and key version. */
   provider?: TenantProvider;
+  /**
+   * 2026-11-29: the reply cap of the model actually used (the set value or the name-family default; the platform default
+   * model's when rerouted). `max_tokens` / `max_completion_tokens` are clamped to it before forwarding.
+   */
+  maxOutputTokens?: number;
 }
 
 /** OpenAI-style error: `{ error: { type, code, message } }`. Messages are fixed text, never request content. */
@@ -485,7 +503,7 @@ export class ModelGatewayService {
   }
 
   async route(auth: GatewayAuth, model: string): Promise<ResolvedRoute> {
-    const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted, keyRef: null });
+    const local = (rerouted: boolean): ResolvedRoute => ({ model, backend: this.deps.defaultLocal.backend, backendModel: this.deps.defaultLocal.model, egress: false, rerouted, keyRef: null, maxOutputTokens: DEFAULT_MODEL_MAX_OUTPUT_TOKENS });
     // Spec 043 AC2: an authoring instance only ever uses an in-domain backend; without one it is refused, never rerouted out.
     if (auth.instanceClass === 'authoring' && !this.inDomain(this.deps.defaultLocal.backend)) throw new GatewayError(503, 'domain-backend-unavailable', '没有可用的域内模型，创作会话暂不可用');
     if (model === DEFAULT_MODEL) return this.domainOnlyCheck(auth, local(false));
@@ -540,7 +558,7 @@ export class ModelGatewayService {
     // Key references resolve through OpenBao (spec 019 AC5): only a path naming this tenant, else unavailable.
     if (r.keyRef !== null && (this.deps.modelKeys === undefined || ModelKeySource.pathFor(auth.tenantId, r.keyRef) === undefined)) throw this.keyUnavailable(auth, model);
     // Security review L2: the L3 refusals come before the domain-only decision (no override audit for a refused route).
-    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef, ...(r.keyVersion === undefined ? {} : { keyVersion: r.keyVersion }), ...(tenantProvider ? { provider: r.provider! } : {}) }));
+    return this.domainOnlyCheck(auth, await this.l3Check(auth, { model, backend: r.backend, backendModel: r.backendModel, egress, rerouted: false, keyRef: r.keyRef, maxOutputTokens: effectiveMaxOutputTokens(r.maxOutputTokens, r.backendModel), ...(r.keyVersion === undefined ? {} : { keyVersion: r.keyVersion }), ...(tenantProvider ? { provider: r.provider! } : {}) }));
   }
 
   /** Spec 039 AC7: a domain-only instance's request goes to the local default, audited first (an audit failure refuses). */

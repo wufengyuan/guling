@@ -2990,6 +2990,10 @@ export interface components {
             egress: boolean;
             /** @description 只有租户管理员能看到；其他角色恒为 null */
             keyRef: string | null;
+            /** @description 生效的回复上限（token；2026-11-29，规格 054 注记）：在"设置 › 模型"中设置的值，未设置时为按模型名族的缺省。本接口的修改不改变它 */
+            maxOutputTokens: number;
+            /** @description 回复上限是在"设置 › 模型"中设置的（否则为缺省） */
+            maxOutputTokensSet: boolean;
             /** Format: date-time */
             updatedAt: string;
         };

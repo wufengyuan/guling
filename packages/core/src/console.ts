@@ -5,6 +5,7 @@ import { INTL_AUDIT_ALGS, verifyAuditChain, type AuditRow, type AuditSink, type 
 import { authorize, can, type Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import { classifyModelDomain } from './model-domain.ts';
+import { effectiveMaxOutputTokens, outputTokensOk } from './model-output-limits.ts';
 import { assertNotMemberReserved, assertNotProviderManaged } from './model-provider-rules.ts';
 import type { Purpose } from './sessions.ts';
 
@@ -111,8 +112,16 @@ export interface ModelEntry {
   backendModel: string;
   egress: boolean;
   keyRef: string | null;
+  /**
+   * 2026-11-29 (migration 0062): the reply cap set in 设置 › 模型 (null: the name-family default). On upsert, absent keeps
+   * the stored value.
+   */
+  maxOutputTokens?: number | null;
   updatedAt: Date;
 }
+/** A catalogue entry as the console shows it: the reply cap in force and whether it was set (2026-11-29). */
+export type ModelEntryView = Omit<ModelEntry, 'maxOutputTokens'> & { maxOutputTokens: number; maxOutputTokensSet: boolean };
+export const modelEntryView = (m: ModelEntry): ModelEntryView => ({ ...m, maxOutputTokens: effectiveMaxOutputTokens(m.maxOutputTokens, m.backendModel), maxOutputTokensSet: outputTokensOk(m.maxOutputTokens) });
 
 export interface ModelCatalogStore {
   list(tenantId: string): Promise<ModelEntry[]>;
@@ -350,9 +359,9 @@ export class ConsoleService {
     });
   }
 
-  async listModels(p: Principal): Promise<ModelEntry[]> {
+  async listModels(p: Principal): Promise<ModelEntryView[]> {
     authorize(p, 'model.list');
-    const all = await this.models.list(p.tenantId);
+    const all = (await this.models.list(p.tenantId)).map(modelEntryView);
     // Space owners pick routes; where the key lives is the tenant admin's business (L5).
     return can(p, 'model.manage') ? all : all.map((m) => ({ ...m, keyRef: null }));
   }
@@ -363,7 +372,9 @@ export class ConsoleService {
     return [...(this.backends ?? new Map<string, { egress: boolean }>())].map(([name, b]) => ({ name, egress: b.egress }));
   }
 
-  async putModel(p: Principal, entry: Omit<ModelEntry, 'updatedAt'>, confirmEgress = false): Promise<ModelEntry> {
+  /** The console form does not carry the reply cap: the stored value is kept (set in 设置 › 模型). */
+  async putModel(p: Principal, input: Omit<ModelEntry, 'updatedAt'>, confirmEgress = false): Promise<ModelEntryView> {
+    const { maxOutputTokens: _kept, ...entry } = input;
     authorize(p, 'model.manage');
     // The platform default model name is the gateway's own (spec 013): a catalog entry would be shadowed by it.
     if (entry.name === 'guling-default') throw new DomainError('invalid', '模型名 guling-default 为平台保留');
@@ -399,7 +410,7 @@ export class ConsoleService {
     }).then(async (saved) => {
       // Spec 024 AC6: a catalog entry changed — executors on it stop after the commit.
       await this.afterRouteChange((h) => h.modelChanged(p.tenantId, entry.name));
-      return saved;
+      return modelEntryView(saved);
     });
   }
 

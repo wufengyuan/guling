@@ -95,6 +95,8 @@ export function ModelsPage({ canManage, tenantId }: { canManage: boolean; tenant
           { title: '后端', dataIndex: 'backend', render: (b: string) => (backends.data !== undefined && !configured.has(b) ? <Space size={4}>{b}<Tag color="red">后端未配置</Tag></Space> : b) },
           { title: '后端模型', dataIndex: 'backendModel' },
           { title: '出域', dataIndex: 'egress', render: (e: boolean) => (e ? <Tag color="volcano">出域</Tag> : <Tag>域内</Tag>) },
+          // 2026-11-29: the reply cap in force (set in 设置 › 模型 above, else the default by model name).
+          { title: '回复上限', dataIndex: 'maxOutputTokens', render: (n: number, m: ModelEntry) => <span data-testid="catalog-cap">{n}{m.maxOutputTokensSet ? '' : <span className="gl-meta">（缺省）</span>}</span> },
           { title: '密钥引用', dataIndex: 'keyRef', render: (k: string | null) => <span className="gl-mono">{k ?? '—'}</span> },
           ...(canManage
             ? [

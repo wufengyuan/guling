@@ -96,9 +96,9 @@ export class PgModelProviderStore implements ModelProviderStore {
   }
 }
 
-type MemberRow = { id: string; member_id: string; kind: ProviderKind; display_name: string; base_url: string; models: string[]; key_version: number; updated_at: Date };
-const MCOLS = 'id, member_id, kind, display_name, base_url, models, key_version, updated_at';
-const toMember = (r: MemberRow): MemberProviderRecord => ({ id: r.id, memberId: r.member_id, kind: r.kind, displayName: r.display_name, baseUrl: r.base_url, models: r.models, keyVersion: r.key_version, updatedAt: r.updated_at });
+type MemberRow = { id: string; member_id: string; kind: ProviderKind; display_name: string; base_url: string; models: string[]; model_max_output_tokens: Record<string, number> | null; key_version: number; updated_at: Date };
+const MCOLS = 'id, member_id, kind, display_name, base_url, models, model_max_output_tokens, key_version, updated_at';
+const toMember = (r: MemberRow): MemberProviderRecord => ({ id: r.id, memberId: r.member_id, kind: r.kind, displayName: r.display_name, baseUrl: r.base_url, models: r.models, maxOutputTokens: r.model_max_output_tokens ?? {}, keyVersion: r.key_version, updatedAt: r.updated_at });
 
 /** Spec 054 (2026-11-27, migration 0054): members' own providers — every query names the member as well as the tenant. */
 export class PgMemberProviderStore implements MemberProviderStore {
@@ -114,19 +114,22 @@ export class PgMemberProviderStore implements MemberProviderStore {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`select ${MCOLS} from member_model_providers where tenant_id = $1 and member_id = $2 and id = $3 for update`, [tenantId, memberId, id]));
     return rows[0] && toMember(rows[0]);
   }
-  async insert(tenantId: string, memberId: string, r: { id: string; kind: ProviderKind; displayName: string; baseUrl: string; models: string[] }): Promise<MemberProviderRecord> {
+  async insert(tenantId: string, memberId: string, r: { id: string; kind: ProviderKind; displayName: string; baseUrl: string; models: string[]; maxOutputTokens?: Record<string, number> }): Promise<MemberProviderRecord> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<MemberRow>(`insert into member_model_providers (tenant_id, member_id, id, kind, display_name, base_url, models) values ($1, $2, $3, $4, $5, $6, $7) returning ${MCOLS}`, [tenantId, memberId, r.id, r.kind, r.displayName, r.baseUrl, r.models]),
+      tx.query<MemberRow>(`insert into member_model_providers (tenant_id, member_id, id, kind, display_name, base_url, models, model_max_output_tokens) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) returning ${MCOLS}`, [
+        tenantId, memberId, r.id, r.kind, r.displayName, r.baseUrl, r.models, JSON.stringify(r.maxOutputTokens ?? {}),
+      ]),
     );
     return toMember(rows[0]!);
   }
-  async update(tenantId: string, memberId: string, id: string, patch: { displayName?: string; baseUrl?: string; models?: string[]; bumpKey?: boolean }): Promise<MemberProviderRecord> {
+  async update(tenantId: string, memberId: string, id: string, patch: { displayName?: string; baseUrl?: string; models?: string[]; maxOutputTokens?: Record<string, number>; bumpKey?: boolean }): Promise<MemberProviderRecord> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<MemberRow>(
         `update member_model_providers set display_name = coalesce($4, display_name), base_url = coalesce($5, base_url), models = coalesce($6, models),
+                model_max_output_tokens = coalesce($8::jsonb, model_max_output_tokens),
                 key_version = case when $7 then nextval('model_provider_key_version')::integer else key_version end, updated_at = now()
           where tenant_id = $1 and member_id = $2 and id = $3 returning ${MCOLS}`,
-        [tenantId, memberId, id, patch.displayName ?? null, patch.baseUrl ?? null, patch.models ?? null, patch.bumpKey === true],
+        [tenantId, memberId, id, patch.displayName ?? null, patch.baseUrl ?? null, patch.models ?? null, patch.bumpKey === true, patch.maxOutputTokens === undefined ? null : JSON.stringify(patch.maxOutputTokens)],
       ),
     );
     if (rows[0] === undefined) throw new Error('member provider not found');

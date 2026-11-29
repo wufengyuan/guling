@@ -91,3 +91,13 @@ DSH 的"设置 › 模型"：一行一个提供商（状态圆点、编辑 / 删
 **验证**：`packages/core/test/model-providers.test.ts`（成员只能管自己的、管理员看不到也管不了、只写密钥、审计失败拒绝、平台行添加模型）、`packages/core/test/model-gateway-providers.test.ts`（成员隔离、一律出域、`tp-m-*` 目录行拒绝）、`apps/model-gateway/test/providers.test.ts`（内部端点核对成员）、`apps/model-gateway/test/model-provider-switch.test.ts`（端到端：医生添加自己的提供商并得到回复，其他成员的个人实例与共享实例 403；平台行添加 `claude-opus-4-1`）、server 与 web 测试。`pnpm db:docs` 需要数据库，本机未运行（原型期栈只在测试服务器），待部署时补跑。
 
 **安全审查（2026-11-27）**：无高危。M2（租户管理员可在 `auth: platform` 后端上添加用平台密钥的模型）已修：只有 `auth: tenant` 的平台行可添加模型（否则 400 `provider-managed`），界面只对这样的行显示"编辑"。L1（旧租户提供商 id 可能以 `m-` 开头而与成员密钥路径重合）已修：0054 给 `model_providers` 加检查约束。L3（恢复会话时个人实例 profile 缺少成员模型）、L5（每人 20 个上限的并发）已修。M1（任何成员都能把自己个人实例的出域请求指向自己选的主机，租户没有单独开关）为用户 2026-11-27 的产品决定，保留：请求仍经 EgressGuard、复核、别名与审计，租户出域开关与只限域内实例照旧生效，`model-provider.created`（`scope: member`）记录主机名；租户级"允许成员自带提供商"开关与主机白名单记为 P1 待办。余下记待办：L2（成员被删除后其 `tp-m-*` 密钥留在 OpenBao）、L4（管理员可在审计中看到成员所选主机名，属监督所需）、L6（成员可触发网关对任意公网 https 主机的发现 / 测试请求，未限速）。
+
+## 按模型的回复上限（2026-11-29）
+
+f8aa08a 给所有目录模型统一回复上限 32768；部分后端只允许更少（DeepSeek 类端点只允许 8 K 输出，超出时上游 400）。改为按模型：
+
+- **设置**：管理员在"设置 › 模型"中为租户提供商的模型与平台行添加的模型填写"回复上限（token）"，成员为自己的提供商填写；留空为缺省。平台配置的目录行不能在此设置（400 `provider-invalid`）。接口 `maxOutputTokens`（按后端模型名的对象，256–1048576 的整数；编辑时给出即整体替换，不给则保留；平台行须与 `models` 一起提交），视图中每个模型带生效值 `maxOutputTokens` 与 `maxOutputTokensSet`；控制台"模型目录"表格显示"回复上限"列（控制台的目录修改不改变它）。审计 `model-provider.created` / `updated` 记录所设的值。
+- **缺省**（`packages/core/src/model-output-limits.ts`，按后端模型名）：Claude Haiku 4.5 为 64000；Claude 3 为 4096、Claude 3.5 为 8192，其他 Claude 为 32000（Opus 4 / 4.1 恰为 32000）；deepseek-reasoner 为 32768；deepseek-chat 与其他 DeepSeek 为 8192；未知模型 8192；平台缺省模型 `guling-default` 为 32768（与原先相同）。
+- **存储**：迁移 0062：`model_catalog.max_output_tokens`（可空）与 `member_model_providers.model_max_output_tokens`（jsonb 对象），L1、不加密；两表沿用已有 RLS 与授权。
+- **生效**：内核配置（profile）的每个模型条目带各自的 `maxTokens`（共享、个人、执行者池实例）；模型网关解析路由时取同一值（改投本地缺省时用平台缺省模型的值），转发前把请求的 `max_tokens` / `max_completion_tokens` 收紧到它（不是不超过上限的正整数时改为上限；缺省或 null 不动），作为安全网。部署后每个实例的组合杂凑变化，下一次新建会话时重启一次。
+- **验证**：`packages/core/test/model-output-limits.test.ts`、`model-providers.test.ts`、`model-gateway.test.ts`，`apps/model-gateway/test/http.test.ts`（转发体被收紧），`apps/workbench/test/model-providers.test.tsx`，真实 DSH 契约「回复长度上限」（两个上限不同的模型，缺省模型的 8192 生效）。`pnpm db:docs` 需要数据库，待部署时补跑。

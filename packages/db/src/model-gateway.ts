@@ -33,11 +33,12 @@ export class PgModelRouteSource implements ModelRouteSource {
       const p = id === undefined ? undefined : await this.memberProvider(tenantId, id);
       const bm = p?.models.find((m) => memberModelName(id!, m) === name);
       if (p === undefined || bm === undefined) return undefined;
-      return { backend: memberBackend(id!), backendModel: bm, egress: true, keyRef: memberKeyRef(tenantId, id!), provider: { url: p.url, kind: p.kind, keyVersion: p.keyVersion }, owner: p.memberId };
+      const cap = Object.hasOwn(p.maxOutputTokens, bm) ? p.maxOutputTokens[bm] : undefined;
+      return { backend: memberBackend(id!), backendModel: bm, egress: true, keyRef: memberKeyRef(tenantId, id!), provider: { url: p.url, kind: p.kind, keyVersion: p.keyVersion }, owner: p.memberId, maxOutputTokens: typeof cap === 'number' ? cap : null };
     }
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null; p_url: string | null; p_kind: string | null; p_key_version: number | null; k_version: number | null }>(
-        `select c.backend, c.backend_model, c.egress, c.key_ref, p.base_url as p_url, p.kind as p_kind, p.key_version as p_key_version, k.key_version as k_version
+      tx.query<{ backend: string; backend_model: string; egress: boolean; key_ref: string | null; max_output_tokens: number | null; p_url: string | null; p_kind: string | null; p_key_version: number | null; k_version: number | null }>(
+        `select c.backend, c.backend_model, c.egress, c.key_ref, c.max_output_tokens, p.base_url as p_url, p.kind as p_kind, p.key_version as p_key_version, k.key_version as k_version
            from model_catalog c left join model_providers p on p.tenant_id = c.tenant_id and c.backend = 'tp-' || p.id
                 left join model_backend_keys k on k.tenant_id = c.tenant_id and k.backend = c.backend
           where c.tenant_id = $1 and c.name = $2`,
@@ -48,7 +49,7 @@ export class PgModelRouteSource implements ModelRouteSource {
     if (r === undefined) return undefined;
     // Spec 054: the tenant's own key for a deployment backend replaces the row's key_ref (same tenant path, versioned).
     const keyRef = r.k_version === null ? r.key_ref : `openbao:kv/guling/${tenantId}/models/tp-o-${r.backend}`;
-    return { backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef, ...(r.k_version === null ? {} : { keyVersion: r.k_version }), ...(r.p_url === null || r.p_kind === null || r.p_key_version === null ? {} : { provider: { url: r.p_url, kind: r.p_kind, keyVersion: r.p_key_version } }) };
+    return { backend: r.backend, backendModel: r.backend_model, egress: r.egress, keyRef, maxOutputTokens: r.max_output_tokens, ...(r.k_version === null ? {} : { keyVersion: r.k_version }), ...(r.p_url === null || r.p_kind === null || r.p_key_version === null ? {} : { provider: { url: r.p_url, kind: r.p_kind, keyVersion: r.p_key_version } }) };
   }
 
   /** Spec 054 (`/internal/providers` op `models`): one provider of the tenant (RLS), or undefined. */
@@ -65,12 +66,12 @@ export class PgModelRouteSource implements ModelRouteSource {
   }
 
   /** Spec 054 (2026-11-27): one member provider of the tenant (RLS) with its owner, or undefined. */
-  async memberProvider(tenantId: string, id: string): Promise<{ memberId: string; url: string; kind: string; keyVersion: number; models: string[] } | undefined> {
+  async memberProvider(tenantId: string, id: string): Promise<{ memberId: string; url: string; kind: string; keyVersion: number; models: string[]; maxOutputTokens: Record<string, unknown> } | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ member_id: string; base_url: string; kind: string; key_version: number; models: string[] }>('select member_id, base_url, kind, key_version, models from member_model_providers where tenant_id = $1 and id = $2', [tenantId, id]),
+      tx.query<{ member_id: string; base_url: string; kind: string; key_version: number; models: string[]; model_max_output_tokens: Record<string, unknown> | null }>('select member_id, base_url, kind, key_version, models, model_max_output_tokens from member_model_providers where tenant_id = $1 and id = $2', [tenantId, id]),
     );
     const r = rows[0];
-    return r && { memberId: r.member_id, url: r.base_url, kind: r.kind, keyVersion: r.key_version, models: r.models };
+    return r && { memberId: r.member_id, url: r.base_url, kind: r.kind, keyVersion: r.key_version, models: r.models, maxOutputTokens: r.model_max_output_tokens ?? {} };
   }
 
   async memberModels(tenantId: string, memberId: string): Promise<string[]> {
