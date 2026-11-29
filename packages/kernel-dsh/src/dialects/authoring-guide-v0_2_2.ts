@@ -48,6 +48,6 @@ export const AUTHORING_GUIDE_V0_2_2 = [
   '```js',
   AUTHORING_TOOL_EXAMPLE,
   '```',
-  '- 右侧面板标签页：`ctx.sidebarRightTabs.register({ id: \'<插件名>-panel\', kind: \'<插件名>-panel\', title: () => \'<标签标题>\', guide: [{ id: \'<插件名>-panel\', title: () => \'<标题>\', description: () => \'<一句话说明>\' }] })`——`title` 是函数，`guide` 是条目数组，每个条目的 `title` / `description` 也是函数（写成字符串时引导页没有入口，用户找不到面板）；之后，用 `ctx.slots.register({ name: \'sidebar.right.pane.tab\', key: <同一个 id> }, Body)` 注册标签页内容——是 `key` 不是 `id`；写成 `id` 时插件的浏览器部分激活失败，DSH Web 界面启动即报 `web boot: 1 entry did not activate`。',
+  '- 右侧面板标签页（全部写在浏览器端 client.js 的插件对象里：`inject: [\'slots\', \'sidebarRightTabs\']`，在其 `apply(ctx)` 中注册；**不要**写进 index.js——Host 端没有 sidebarRightTabs，DSH 报 `cannot get property "sidebarRightTabs" without inject`，整个插件加载失败、工具也不存在）：`ctx.sidebarRightTabs.register({ id: \'<插件名>-panel\', kind: \'<插件名>-panel\', title: () => \'<标签标题>\', guide: [{ id: \'<插件名>-panel\', title: () => \'<标题>\', description: () => \'<一句话说明>\' }] })`——`title` 是函数，`guide` 是条目数组，每个条目的 `title` / `description` 也是函数（写成字符串时引导页没有入口，用户找不到面板）；之后，用 `ctx.slots.register({ name: \'sidebar.right.pane.tab\', key: <同一个 id> }, Body)` 注册标签页内容——是 `key` 不是 `id`；写成 `id` 时插件的浏览器部分激活失败，DSH Web 界面启动即报 `web boot: 1 entry did not activate`。',
   '- 自检：每次安装（试用）后，用 `plugin_manager list_plugins` 确认该插件 `fiberPhase` 为 `active` 且没有 diagnostic，工具出现在工具列表中，再告诉用户可以试用、提交或导出；`failed` 时按 diagnostic 修改后重新安装。',
 ].join('\n');

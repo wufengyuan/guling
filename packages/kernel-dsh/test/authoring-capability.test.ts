@@ -42,6 +42,9 @@ describe('规格 043 AC3 创作组合的能力门', () => {
       // passed strings, so the tab had no guide entry and no "开始" tile).
       expect(a.authoringInstructions, version).toContain("title: () =>");
       expect(a.authoringInstructions, version).toContain("guide: [{ id:");
+      // Self-test 2026-11-29: the right-tab registration put into the Host index.js fails the whole plugin in DSH.
+      expect(a.authoringInstructions, version).toContain("inject: ['slots', 'sidebarRightTabs']");
+      expect(a.authoringInstructions, version).toContain('不要**写进 index.js');
     }
     // A dialect claiming the capability without the section (or the reverse) is refused at construction.
     expect(() => new DshAdapter({ version: '0.2.2-rc.2', binPath: '/x', probeDialect: rc2.id })).not.toThrow();
