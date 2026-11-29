@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { PointerEventsCheckLevel, userEvent as ue } from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ConsoleApp from '../../src/console/ConsoleApp.tsx';
-import { RetentionSetting } from '../../src/console/RetentionSetting.tsx';
+import { RetentionPending, RetentionSetting } from '../../src/console/RetentionSetting.tsx';
 import { TenantSettingsPage } from '../../src/console/TenantSettingsPage.tsx';
 import { me, mockApi, renderWith } from '../helpers.tsx';
 import { ARCHIVE, archive } from './archive-fixtures.ts';
@@ -72,6 +72,38 @@ describe('REQ-SES-009 规格 018 AC10 会话保留期', () => {
     await userEvent.click(screen.getByRole('radio', { name: '不清理（永久保留）' }));
     await userEvent.click(screen.getByRole('button', { name: '保存保留期' }));
     await waitFor(() => expect(puts(calls)).toEqual([{ sessionRetentionDays: 500 }, { sessionRetentionDays: null }]));
+  });
+
+  it('2026-11-29: reverting a pending shortening to the original value clears the notice; the paused purges are one quiet line', async () => {
+    const future = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    let state = retention(null);
+    mockApi({
+      [GET]: () => ({ body: state }),
+      // The database function (AC10): shortening is pending with a 7-day cooling period; back to "never" applies at once,
+      // clears the pending value and leaves the cooling period unchanged.
+      [PUT]: (b) => {
+        const days = (b as { sessionRetentionDays: number | null }).sessionRetentionDays;
+        state = days === null ? retention(null, null, future) : retention(null, days, future);
+        return { body: state };
+      },
+    });
+    renderWith(<RetentionSetting canEdit />);
+    await waitFor(() => expect(screen.getByTestId('retention-current').textContent).toContain('不清理（永久保留）'));
+    await userEvent.click(screen.getByRole('radio', { name: '按天数清理' }));
+    await userEvent.type(screen.getByLabelText('保留天数'), '200');
+    await userEvent.click(screen.getByRole('button', { name: '保存保留期' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认保存' }));
+    expect((await screen.findByTestId('retention-pending')).textContent).toContain('200 天');
+    // Revert within the cooling period.
+    await userEvent.click(screen.getByRole('radio', { name: '不清理（永久保留）' }));
+    await userEvent.click(screen.getByRole('button', { name: '保存保留期' }));
+    await waitFor(() => expect(screen.queryByTestId('retention-pending')).toBeNull());
+    expect(screen.getByTestId('retention-cooling-only').textContent).toContain('待生效的缩短已撤销');
+  });
+
+  it('nothing is shown once nothing is pending and the cooling period has passed', () => {
+    const r = renderWith(<RetentionPending pendingDays={null} purgeNotBefore="2026-11-22T00:00:00Z" now={Date.parse('2026-11-29T00:00:00Z')} />);
+    expect(r.container.textContent).toBe('');
   });
 
   it('is read-only for auditors: current and pending values are shown, nothing can be saved', async () => {

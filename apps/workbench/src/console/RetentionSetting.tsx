@@ -11,16 +11,29 @@ export const MAX_RETENTION_DAYS = 3650;
 
 const describeDays = (days: number | null) => (days === null ? '不清理（永久保留）' : `保留 ${days} 天`);
 
-/** A pending shortening (spec 018 AC10), also shown in the audit page's archive area. */
-export function RetentionPending({ pendingDays, purgeNotBefore }: { pendingDays: number | null; purgeNotBefore: string | null }) {
-  if (pendingDays === null && purgeNotBefore === null) return null;
+/**
+ * A pending shortening (spec 018 AC10), also shown in the audit page's archive area. 2026-11-29: once the shortening is
+ * withdrawn (set back to the original value or longer) nothing is pending, so the notice goes away. The cooling period
+ * itself stays, as AC10 says ("延长（含改回 null）立即生效，不改变已有冷静期"): one quiet line says purges remain paused
+ * until it ends.
+ */
+export function RetentionPending({ pendingDays, purgeNotBefore, now }: { pendingDays: number | null; purgeNotBefore: string | null; now?: number }) {
+  const [shownAt] = useState(() => Date.now());
+  if (pendingDays === null) {
+    if (purgeNotBefore === null || !(Date.parse(purgeNotBefore) > (now ?? shownAt))) return null;
+    return (
+      <p className="gl-meta" data-testid="retention-cooling-only">
+        待生效的缩短已撤销；冷静期不因撤销而提前结束，{formatDateTime(purgeNotBefore)} 前本租户暂不清理任何会话。
+      </p>
+    );
+  }
   return (
     <Alert
       type="info"
       showIcon
       data-testid="retention-pending"
       style={{ marginBottom: 12 }}
-      title={`待生效的保留期缩短：${pendingDays === null ? '—' : `${pendingDays} 天`}，冷静期至 ${formatDateTime(purgeNotBefore)}；冷静期内本租户不清理任何会话`}
+      title={`待生效的保留期缩短：${pendingDays} 天，冷静期至 ${formatDateTime(purgeNotBefore)}；冷静期内本租户不清理任何会话`}
     />
   );
 }
