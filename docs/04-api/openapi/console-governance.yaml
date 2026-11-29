@@ -10,13 +10,13 @@ info:
     **授权先于存在性判定**：每个操作先按调用者的角色判定，再查找对象。空间负责人传入不是自己负责的 `spaceId`（无论该空间是否存在）一律 403；
     只有租户管理员才可能得到 404（他租户空间与不存在的空间同为 404）。
 
-    **只读**：全部操作不写审计、不产生事件、不改任何状态；写入一律经既有接口（空间禁用、收窄角色、空间配置、`PUT /api/admin/spaces/{id}/kernel`）。
+    **只读**（P1 的数据插件工具白名单 `PUT` 除外）：其余操作不写审计、不产生事件、不改任何状态；写入一律经既有接口（空间禁用、收窄角色、空间配置、`PUT /api/admin/spaces/{id}/kernel`）。
     **失败即拒绝**：任一来源读取出错整次请求 503 `governance-unavailable`，从不返回部分结果或以 0 代替；本部署未启用的服务（市场、数据插件）
     在响应中以 `sources` 标为 `unavailable`，界面显示"未启用"，不显示为空列表。
 
     **从不读取 `DSH_HOME`**：运行时摘要只由古灵自己的配置计算（`SessionConfig.profileFor`、空间配置、偏好文本、内核适配器登记的基础行），不读 DSH 写出的任何文件。
 
-    错误码：400 `invalid`；401 未登录；403 `forbidden`；404 `space-not-found`；503 `governance-unavailable`。
+    错误码：400 `invalid`、`roles-invalid`；401 未登录；403 `forbidden`、`data-plugin-forbidden`；404 `space-not-found`、`not-found`；503 `governance-unavailable`、`data-plugins-unavailable`、`audit-unavailable`。
 servers:
   - url: /
 security:
@@ -64,6 +64,52 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PluginPermissions' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/data-plugins/{installId}/tools/{server}/{tool}/roles:
+    put:
+      operationId: putDataToolRoles
+      x-req: [REQ-PLG-003, REQ-DP-003, REQ-DP-009, REQ-CH-009]
+      x-authz: []
+      tags: [console-governance]
+      summary: 设定数据插件一个工具的角色白名单（规格 056 P1）
+      description: |
+        只有租户管理员（其他人 403，先于查找）。`roles` 为数组时，该工具只对这些角色可用，并且与每个空间的角色上限、空间负责人的收窄**求交**——
+        只能收窄，不能放宽；空数组 = 该工具对全部角色不可用。`roles` 为 `null` 删除规则，恢复为只按空间生效角色判定。规则按安装生效（覆盖的所有空间），
+        跨版本保留。工具须是该安装声明中的工具（否则 404）；角色须是本单位空间中已定义的角色（`member` 或成员的空间角色），否则 400 `roles-invalid`。
+        数据网关在每次 `tools/list` 与 `tools/call`（以及显示复判）时按调用者本人的角色再判定，规则读取失败或格式不对即拒绝。
+        写审计 `data-tool.roles`（安装、服务器、工具、角色），审计写入失败则本次修改不生效（503 `audit-unavailable`）。
+      parameters:
+        - { name: installId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: server, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' } }
+        - { name: tool, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [roles]
+              properties:
+                roles: { $ref: '#/components/schemas/ToolRoleRule' }
+      responses:
+        '200':
+          description: 已保存的规则
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installId, server, tool, roles]
+                properties:
+                  installId: { $ref: '#/components/schemas/Id' }
+                  server: { type: string }
+                  tool: { type: string }
+                  roles: { $ref: '#/components/schemas/ToolRoleRule' }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
@@ -163,6 +209,11 @@ components:
       oneOf:
         - { type: 'null' }
         - { type: array, minItems: 0, maxItems: 16, items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }, description: 空数组表示拒绝全部角色 }
+    ToolRoleRule:
+      type: [array, 'null']
+      maxItems: 16
+      items: { type: string, pattern: '^[a-z][a-z0-9_]{0,31}$' }
+      description: 数据插件工具的角色白名单：null 删除规则（不另限）；空数组表示拒绝全部角色
     SourceState: { type: string, enum: [ok, unavailable], description: '`unavailable`：该服务未在本部署启用（界面显示"未启用"）' }
     AccessPolicyView:
       type: object
@@ -212,6 +263,8 @@ components:
         tool: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
         level: { $ref: '#/components/schemas/Level' }
         purposes: { type: array, maxItems: 3, items: { $ref: '#/components/schemas/Purpose' } }
+        toolRoles: { $ref: '#/components/schemas/RoleSet', description: '规格 056 P1：该工具的角色白名单（null 为无规则）' }
+        effectiveRoles: { $ref: '#/components/schemas/RoleSet', description: '该工具在本空间的生效角色（空间生效角色 ∩ 工具白名单）' }
     PluginPermissionRow:
       type: object
       additionalProperties: false
@@ -234,7 +287,7 @@ components:
     PluginPermissions:
       type: object
       additionalProperties: false
-      required: [spaceId, spaceName, localTools, allowMemberPluginInstalls, sources, rows]
+      required: [spaceId, spaceName, localTools, allowMemberPluginInstalls, sources, rows, roleNames]
       properties:
         spaceId: { $ref: '#/components/schemas/Id' }
         spaceName: { type: string }
@@ -249,6 +302,7 @@ components:
             data: { $ref: '#/components/schemas/SourceState' }
             connector: { $ref: '#/components/schemas/SourceState' }
         rows: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/PluginPermissionRow' } }
+        roleNames: { type: array, maxItems: 256, items: { type: string, maxLength: 32 }, description: 本单位空间中已定义的角色名（数据插件工具白名单的可选项） }
     ApprovalMeta:
       type: object
       additionalProperties: false

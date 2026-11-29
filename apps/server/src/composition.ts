@@ -1418,6 +1418,8 @@ export function composeServices(
   // Spec 044: data plugins (allowlist, sources, bindings, confirmation, roles, runner orchestration, evidence).
   const dataRt = runtime.data;
   const dataRepo = new PgDataPluginRepository(db);
+  // Spec 056 P1: role names a data tool's role rule may name (repository; `member` plus every space member's roles).
+  const tenantRoleNames = (tenantId: string) => dataRepo.tenantRoleNames(tenantId);
   const dataInstalls = async (tenantId: string): Promise<DataInstall[]> => {
     const [rows, catalog] = await tx.inTenant(tenantId, async () => [await installRepo.rows(tenantId), await marketRepo.catalog(tenantId)] as const);
     const out: DataInstall[] = [];
@@ -1429,11 +1431,6 @@ export function composeServices(
       out.push({ installId: r.id, scope: r.scope, spaceId: r.spaceId, source: r.source, entryId: r.entryId, versionId: r.versionId, archiveSha256: r.sha256, packageName: r.packageName, title: v.title, declaration: decl, versionState: v.state, installSuspended: v.installSuspended, version: v.version });
     }
     return out;
-  };
-  // Spec 056 P1: role names a data tool's role rule may name (`member` plus every space member's roles in the tenant).
-  const tenantRoleNames = async (tenantId: string): Promise<string[]> => {
-    const r = await db.withTenant(tenantId, (t) => t.query<{ roles: string[] | null }>('select array_agg(distinct x) as roles from space_members m, unnest(m.roles) x'));
-    return [...new Set(['member', ...(r.rows[0]?.roles ?? [])])];
   };
   const dataPluginService = new DataPluginService({
     suite,

@@ -74,7 +74,8 @@ export interface MatrixDataPlugin {
   version: string;
   scope: 'tenant' | 'space';
   sandbox: string;
-  tools: { server: string; tool: string; level: GovernanceLevel; purposes: GovernancePurpose[] }[];
+  /** Spec 056 P1: each tool's role rule (`toolRoles`, null = none) and its effective roles in this space. */
+  tools: { server: string; tool: string; level: GovernanceLevel; purposes: GovernancePurpose[]; toolRoles: RoleSet; effectiveRoles: RoleSet }[];
   disabled: boolean;
   disableId: string | null;
   ceilingRoles: RoleSet;
@@ -108,6 +109,8 @@ export interface GovernanceDeps {
   installs?(p: Principal, f: { list: 'installs' | 'disables'; scope?: 'tenant'; spaceId?: string; cursor?: string }): Promise<{ installs: MatrixInstall[]; disables: MatrixDisable[]; nextCursor: string | null }>;
   /** Data plugins covering the space (absent: data plugins are not enabled). */
   dataPlugins?(p: Principal, spaceId: string): Promise<MatrixDataPlugin[]>;
+  /** Spec 056 P1: role names defined in the tenant (choices of a data tool's role rule; absent: none offered). */
+  roleNames?(tenantId: string): Promise<string[]>;
   /** Connector plugins of the space (absent: none). */
   connectors?(p: Principal, spaceId: string): Promise<MatrixConnector[]>;
 }
@@ -145,6 +148,8 @@ export interface PluginPermissionsView {
   allowMemberPluginInstalls: boolean;
   sources: { market: 'ok' | 'unavailable'; data: 'ok' | 'unavailable'; connector: 'ok' | 'unavailable' };
   rows: PluginPermissionRow[];
+  /** Spec 056 P1: the tenant's role names (the choices of a data tool's role rule) — tenant admins only, others []. */
+  roleNames: string[];
 }
 
 export interface ApprovalsOverviewView {
@@ -227,6 +232,8 @@ export class ConsoleGovernanceService {
       const market = this.d.installs === undefined ? undefined : await this.marketRows(p, spaceId);
       const data = this.d.dataPlugins === undefined ? undefined : await this.d.dataPlugins(p, spaceId);
       const connectors = this.d.connectors === undefined ? undefined : await this.d.connectors(p, spaceId);
+      // Only tenant admins edit tool rules; space owners do not get the tenant's other role names.
+      const roleNames = this.d.roleNames === undefined || !holdsTenantAdminRole(p) ? [] : await this.d.roleNames(p.tenantId);
       const rows: PluginPermissionRow[] = [];
       const dataIds = new Set((data ?? []).map((x) => x.installId));
       for (const i of market?.installs ?? []) {
@@ -256,6 +263,7 @@ export class ConsoleGovernanceService {
         spaceId, spaceName: space.name, localTools: localToolsOf(raw), allowMemberPluginInstalls: memberInstallsOf(raw),
         sources: { market: market === undefined ? 'unavailable' : 'ok', data: data === undefined ? 'unavailable' : 'ok', connector: connectors === undefined ? 'unavailable' : 'ok' },
         rows,
+        roleNames: [...roleNames].toSorted(),
       };
     });
   }

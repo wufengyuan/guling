@@ -102,6 +102,8 @@ export interface DataBusOptions {
   guard?: InputGuard;
   /** Spec 022 review L8: the catalog row's stored definition, changed without changing its confirmed signature. */
   catalogObserved?: Record<string, dataPlugins.ObservedTool>;
+  /** Spec 056 P1: each tool's role rule as data_tool_catalog returns it (absent: null, no rule; any value passes through). */
+  toolRoles?: Record<string, unknown>;
 }
 
 export async function dataBus(o: DataBusOptions = {}) {
@@ -180,7 +182,7 @@ export async function dataBus(o: DataBusOptions = {}) {
           const tools = Object.entries(confirmedOf).filter(([, c]) => c !== undefined).map(([n, c]) => {
             const decl = DECLS[n]!;
             const confirmation = { level: decl.level, purposes: decl.purposes, scopeSupport: decl.scopeSupport, ...(decl.identifiers ? { identifiers: decl.identifiers } : {}), ...(decl.handleParams ? { handleParams: decl.handleParams } : {}), ...(decl.fieldLevels ? { fieldLevels: decl.fieldLevels } : {}), ...c } as dataPlugins.Confirmation;
-            return dataPlugins.toolDescriptorOf(decl, confirmation, { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, mountId: id, sandboxKey: m.sandboxKey ?? '', runnerId: m.runnerId ?? '', observed: o.catalogObserved?.[n] ?? observed(n), signature: dataPlugins.toolSignature(observed(n), testSuite().hash) });
+            return dataPlugins.toolDescriptorOf(decl, confirmation, { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, mountId: id, sandboxKey: m.sandboxKey ?? '', runnerId: m.runnerId ?? '', observed: o.catalogObserved?.[n] ?? observed(n), signature: dataPlugins.toolSignature(observed(n), testSuite().hash), toolRoles: (o.toolRoles !== undefined && Object.hasOwn(o.toolRoles, n) ? o.toolRoles[n] : null) as string[] | null });
           });
           return { generation: m.generation, tools };
         },

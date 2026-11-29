@@ -3,7 +3,7 @@
 // orchestration lives in ToolBusService.callData.
 import { DATA_LEVELS, type Decision, type ToolDescriptor } from '../tool-policy.ts';
 import { PERSONAL_MAX_LEVEL, type ReachableTool } from '../personal-instances.ts';
-import { rolesAllow, type DataToolDescriptor } from './confirmation.ts';
+import { rolesAllow, toolEffectiveRoles, type DataToolDescriptor } from './confirmation.ts';
 
 export type DataRefusalCode =
   | 'outside-turn' | 'rate-limited' | 'rate-unavailable' | 'data-plugin-unavailable' | 'data-version-retired' | 'egress-flag-stale'
@@ -66,7 +66,9 @@ export interface ExecutorLevelInput {
  * and a purpose whose domainMaxLevel is L3 (`level-exceeds-executor`); a personal-instance session keeps its refusal.
  */
 export function dataPreChecks(tool: DataToolDescriptor, input: { effectiveRoles: readonly string[] | null; callerRoles: readonly string[]; purpose: string; executor?: ExecutorLevelInput }): DataRefusalCode | undefined {
-  if (!rolesAllow(input.effectiveRoles, input.callerRoles)) return 'role-not-allowed';
+  // Spec 056 P1: the tool's role rule narrows the space's effective roles; one caller role must be in both (fail closed).
+  const effective = toolEffectiveRoles(input.effectiveRoles, tool.data.toolRoles);
+  if (effective === undefined || !rolesAllow(effective, input.callerRoles)) return 'role-not-allowed';
   if (!(tool.data.purposes as readonly string[]).includes(input.purpose)) return 'purpose-not-allowed';
   if (rank(tool.level) > rank(PERSONAL_MAX_LEVEL)) {
     const ex = input.executor;

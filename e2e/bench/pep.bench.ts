@@ -236,7 +236,7 @@ if (DATA) {
   const observed = { name: decl.name, description: '合成工具', inputSchema: { type: 'object', properties: {} } };
   const sig = dataPlugins.toolSignature(observed, testSuite().hash);
   const mount = { tenantId, sessionId: session.id, instanceId: session.instanceId, spaceId: space.id, installId: install, entryId: crypto.randomUUID(), versionSource: 'tenant' as const, versionId: crypto.randomUUID(), archiveSha256: sha, server: 'synth', kernelVersion: '0.2.2-rc.1', sandboxKey: dataPlugins.sandboxKeyOf(install, sha, 'synth'), runnerId: 'data-runner-t1', ceilingRoles: null, roles: null, generation: 1, refusal: null };
-  const tool = dataPlugins.toolDescriptorOf(decl, { level: 'L2', purposes: ['clinical'], scopeSupport: 'none', identifiers: decl.identifiers! }, { installId: install, archiveSha256: sha, server: 'synth', mountId: dataMount, sandboxKey: mount.sandboxKey, runnerId: mount.runnerId, observed, signature: sig });
+  const tool = dataPlugins.toolDescriptorOf(decl, { level: 'L2', purposes: ['clinical'], scopeSupport: 'none', identifiers: decl.identifiers! }, { installId: install, archiveSha256: sha, server: 'synth', mountId: dataMount, sandboxKey: mount.sandboxKey, runnerId: mount.runnerId, observed, signature: sig, toolRoles: null });
   let n = 0;
   const valkey = fakeValkey();
   const { MemoryCredentialStore } = await import('../../packages/core/test/fakes.ts');

@@ -88,6 +88,22 @@ export function effectiveRoles(ceiling: readonly string[] | null | undefined, ro
 /** Whether a caller with `callerRoles` may use the tool under the space's effective roles. */
 export const rolesAllow = (effective: readonly string[] | null, callerRoles: readonly string[]): boolean => effective === null || callerRoles.some((r) => effective.includes(r));
 
+/** Role names a tool rule may hold (the space roles' pattern). */
+export const TOOL_ROLE_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+export const TOOL_ROLES_MAX = 16;
+
+/**
+ * Spec 056 P1: a data tool's role rule on top of the space's effective roles. `toolRoles` null = no rule (the space's
+ * effective roles unchanged); an array narrows them (intersection, so a rule never widens the ceiling or the narrowing);
+ * anything else (absent, malformed) returns undefined, which callers treat as "no role allowed" (fail closed).
+ */
+export function toolEffectiveRoles(spaceEffective: readonly string[] | null, toolRoles: unknown): string[] | null | undefined {
+  if (toolRoles === null) return spaceEffective === null ? null : [...spaceEffective];
+  if (!Array.isArray(toolRoles) || toolRoles.length > TOOL_ROLES_MAX || !toolRoles.every((r) => typeof r === 'string' && TOOL_ROLE_NAME.test(r))) return undefined;
+  const rule = toolRoles as string[];
+  return spaceEffective === null ? [...rule] : spaceEffective.filter((r) => rule.includes(r));
+}
+
 /**
  * A space role PUT (design 2.3): tenant admins write the ceiling (and may write roles), space owners only roles within the
  * ceiling. Omitted fields keep their value; lowering the ceiling intersects the stored roles. Returns the new pair or a
@@ -122,6 +138,11 @@ export interface DataToolRef {
   observed: ObservedTool;
   /** The confirmed (= observed) tool signature, hex; compared with the running server's on every list and call. */
   signature?: string;
+  /**
+   * Spec 056 P1: the tool's role rule (`data_tool_role_rules`): null = no rule, an array = only these roles (within the
+   * space's effective roles). Required so every descriptor source states it; a malformed value refuses every role.
+   */
+  toolRoles: string[] | null;
 }
 
 export type DataToolDescriptor = ToolDescriptor & { data: DataToolRef };

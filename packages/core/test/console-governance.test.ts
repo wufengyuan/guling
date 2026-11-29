@@ -59,7 +59,7 @@ function deps(over: Partial<GovernanceDeps> = {}, calls: string[] = []): Governa
     },
     dataPlugins: async () => [{
       installId: '00000000-0000-4000-8000-0000000000e2', title: '检验数据（合成）', version: '2.0.0', scope: 'tenant', sandbox: 'ready',
-      tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'] }], disabled: false, disableId: null, ceilingRoles: ['doctor', 'nurse'], roles: ['doctor'], effectiveRoles: ['doctor'],
+      tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'], toolRoles: null, effectiveRoles: ['doctor'] }], disabled: false, disableId: null, ceilingRoles: ['doctor', 'nurse'], roles: ['doctor'], effectiveRoles: ['doctor'],
     }],
     connectors: async () => [{ id: '00000000-0000-4000-8000-0000000000c1', name: 'p-ward', title: '病区连接器（合成）', status: 'active', currentVersion: { version: 3 } }],
     ...over,
@@ -132,8 +132,14 @@ describe('规格 056 包 A 治理总览', () => {
     expect(m.sources).toEqual({ market: 'ok', data: 'ok', connector: 'ok' });
     expect(m.rows.map((r) => `${r.kind}:${r.name}:${r.effective}`)).toEqual(['market:pkg-on:true', 'market:pkg-off:false', 'data:pkg-data:true', 'connector:p-ward:true']);
     expect(m.rows.find((r) => r.name === 'pkg-off')).toMatchObject({ disabled: true, disableId: '00000000-0000-4000-8000-0000000000d1' });
-    expect(m.rows.find((r) => r.kind === 'data')).toMatchObject({ ceilingRoles: ['doctor', 'nurse'], roles: ['doctor'], effectiveRoles: ['doctor'], tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'] }] });
+    expect(m.rows.find((r) => r.kind === 'data')).toMatchObject({ ceilingRoles: ['doctor', 'nurse'], roles: ['doctor'], effectiveRoles: ['doctor'], tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'], toolRoles: null, effectiveRoles: ['doctor'] }] });
     expect(m.localTools).toBe(true);
+    // Spec 056 P1: the tenant's role names (the choices of a data tool's role rule), sorted; none without the source.
+    expect(m.roleNames).toEqual([]);
+    const withRoles = new ConsoleGovernanceService(deps({ roleNames: async () => ['nurse', 'doctor', 'member'] }));
+    expect((await withRoles.pluginPermissions(who({ admin: true }), S1)).roleNames).toEqual(['doctor', 'member', 'nurse']);
+    // Space owners do not get the tenant's role names (security review L3).
+    expect((await withRoles.pluginPermissions(who({ owns: [S1] }), S1)).roleNames).toEqual([]);
     const before = calls.length;
     expect(await code(() => svc.pluginPermissions(who({ owns: [S1] }), S2))).toBe('403:forbidden');
     expect(calls.length).toBe(before);

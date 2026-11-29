@@ -530,3 +530,56 @@ describe('AC15 数据插件句柄的显示复判（规格 023，迁移 0038 reve
     expect(await src.now(A.tenantId, h.s.sessionId, h.m, 'list_ward_patients')).toBeUndefined();
   });
 });
+
+const putRule = (seed: S, installId: string, toolName: string, roles: string[]) =>
+  asTenant(seed, (tx) => tx.query('insert into data_tool_role_rules (tenant_id, install_id, server, tool, roles, updated_by) values ($1, $2, $3, $4, $5, $6)', [seed.tenantId, installId, 'synth', toolName, roles, seed.admin]));
+
+describe('规格 056 P1 数据插件逐工具角色白名单（迁移 0056）', () => {
+
+  it('REQ-DP-003 data_tool_catalog 逐工具返回规则（无规则为 null），只取本挂载的安装', async () => {
+    const h = await healthy(A);
+    await tool(A, h.installId, h.e.sha, h.e.versionId, 'count_by_ward');
+    await tool(A, h.installId, h.e.sha, h.e.versionId, 'list_ward_patients');
+    await putRule(A, h.installId, 'count_by_ward', ['nurse']);
+    const cat = await dataPlane.withPlatform((tx) => tx.query<{ tool: string; tool_roles: string[] | null }>('select tool, tool_roles from data_tool_catalog($1, $2)', [h.s.credential, h.m]));
+    expect(cat.rows).toEqual([{ tool: 'count_by_ward', tool_roles: ['nurse'] }, { tool: 'list_ward_patients', tool_roles: null }]);
+    // Another install's rule for the same tool name never leaks into this mount.
+    const other = await healthy(A);
+    await tool(A, other.installId, other.e.sha, other.e.versionId, 'list_ward_patients');
+    await putRule(A, other.installId, 'list_ward_patients', []);
+    const again = await dataPlane.withPlatform((tx) => tx.query<{ tool: string; tool_roles: string[] | null }>('select tool, tool_roles from data_tool_catalog($1, $2)', [h.s.credential, h.m]));
+    expect(again.rows.find((r) => r.tool === 'list_ward_patients')!.tool_roles).toBeNull();
+  });
+
+  it('REQ-DP-003 规则变化（新增、修改、删除）使目录代号递增（数据面缓存随之失效）', async () => {
+    const h = await healthy(A);
+    await tool(A, h.installId, h.e.sha, h.e.versionId, 'count_by_ward');
+    const gen = async () => Number((await authMount(h.s.credential, h.m)).rows[0]!.generation);
+    const g0 = await gen();
+    await putRule(A, h.installId, 'count_by_ward', ['doctor']);
+    const g1 = await gen();
+    await asTenant(A, (tx) => tx.query("update data_tool_role_rules set roles = '{nurse}' where install_id = $1", [h.installId]));
+    const g2 = await gen();
+    await asTenant(A, (tx) => tx.query('delete from data_tool_role_rules where install_id = $1', [h.installId]));
+    const g3 = await gen();
+    expect([g1 > g0, g2 > g1, g3 > g2]).toEqual([true, true, true]);
+  });
+
+  it('REQ-DP-003 reveal_data_tool 返回同一规则（显示复判与调用一致）', async () => {
+    const h = await healthy(A);
+    await tool(A, h.installId, h.e.sha, h.e.versionId, 'count_by_ward');
+    await putRule(A, h.installId, 'count_by_ward', ['nurse']);
+    const r = await dataPlane.withTenant(A.tenantId, (tx) => tx.query<{ tool_roles: string[] | null }>('select tool_roles from reveal_data_tool($1, $2, $3)', [h.s.sessionId, h.m, 'count_by_ward']));
+    expect(r.rows[0]!.tool_roles).toEqual(['nurse']);
+  });
+
+  it('REQ-TEN-002 规则表强制 RLS：他租户读不到、写不进；角色数组的约束；数据面不能直接读表', async () => {
+    const h = await healthy(A);
+    await putRule(A, h.installId, 'count_by_ward', ['doctor']);
+    expect((await app.withTenant(B.tenantId, (tx) => tx.query('select 1 from data_tool_role_rules where install_id = $1', [h.installId]))).rows).toHaveLength(0);
+    await expect(app.withTenant(B.tenantId, (tx) => tx.query('insert into data_tool_role_rules (tenant_id, install_id, server, tool, roles, updated_by) values ($1, $2, $3, $4, $5, $6)', [A.tenantId, h.installId, 'synth', 'x', ['doctor'], A.admin]))).rejects.toThrow(/row-level security|violates/);
+    await expect(putRule(A, h.installId, 'bad_tool', Array.from({ length: 17 }, (_, i) => `r${i}`))).rejects.toThrow(/check constraint/);
+    await expect(asTenant(A, (tx) => tx.query('insert into data_tool_role_rules (tenant_id, install_id, server, tool, roles, updated_by) values ($1, $2, $3, $4, $5, $6)', [A.tenantId, h.installId, 'synth', 'nulls', [null], A.admin]))).rejects.toThrow(/check constraint/);
+    await expect(dataPlane.withTenant(A.tenantId, (tx) => tx.query('select 1 from data_tool_role_rules limit 1'))).rejects.toThrow(/permission denied/);
+  });
+});

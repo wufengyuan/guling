@@ -12,6 +12,7 @@ export type ApprovalMeta = G['ApprovalMeta'];
 export type RuntimeOverview = G['RuntimeOverview'];
 export type KernelProfileSummary = G['KernelProfileSummary'];
 export type ApprovalStatusFilter = ApprovalMeta['status'];
+export type PluginTool = G['PluginTool'];
 
 const enc = encodeURIComponent;
 
@@ -26,5 +27,8 @@ export const governanceApi = {
     return request<ApprovalsOverview>('GET', `/api/admin/approvals${s === '' ? '' : `?${s}`}`);
   },
   runtime: () => request<RuntimeOverview>('GET', '/api/admin/runtime'),
+  /** Spec 056 P1 (tenant admins): a data tool's role whitelist; null removes the rule. */
+  putDataToolRoles: (installId: string, server: string, tool: string, roles: string[] | null) =>
+    request<{ installId: string; server: string; tool: string; roles: string[] | null }>('PUT', `/api/admin/data-plugins/${enc(installId)}/tools/${enc(server)}/${enc(tool)}/roles`, { roles }),
   kernelProfile: (spaceId: string) => request<KernelProfileSummary>('GET', `/api/admin/spaces/${enc(spaceId)}/kernel-profile`),
 };

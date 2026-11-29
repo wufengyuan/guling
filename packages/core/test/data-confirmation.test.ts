@@ -54,7 +54,7 @@ describe('AC5 工具确认', () => {
   });
 
   it('REQ-DP-009 claims 工具只在显式接受后用于本人范围', () => {
-    const ref = { installId: 'i', archiveSha256: 'a'.repeat(64), server: 'synth', mountId: 'abcdefghijklmnop', sandboxKey: 'sb-x', runnerId: 'r', observed: { name: 'x' } };
+    const ref = { installId: 'i', archiveSha256: 'a'.repeat(64), server: 'synth', mountId: 'abcdefghijklmnop', sandboxKey: 'sb-x', runnerId: 'r', observed: { name: 'x' }, toolRoles: null };
     const claimsDecl: DataToolDecl = { ...declared, scopeSupport: 'claims' };
     expect(toolDescriptorOf(claimsDecl, { ...tight, scopeSupport: 'claims' }, ref).data.claimsAccepted).toBe(false);
     expect(toolDescriptorOf(claimsDecl, { ...tight, scopeSupport: 'claims', claimsAccepted: true }, ref).data.claimsAccepted).toBe(true);

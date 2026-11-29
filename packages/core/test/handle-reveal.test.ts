@@ -430,7 +430,7 @@ describe('REQ-DP-004 数据插件句柄的显示复判（规格 023 AC15）', ()
   const INSTALL = '12121212-1212-4121-8121-121212121212';
   const MOUNT = dataPlugins.mountIdOf(INSTALL, 'synth');
   const decl: dataPlugins.DataToolDecl = { name: 'list_ward_patients', kind: 'read', level: 'L2', purposes: ['clinical'], identifiers: { 'rows[].patient_id': 'patient' }, scopeSupport: 'none', resultFormat: 'structured' };
-  const descriptor = (c = conf()) => dataPlugins.toolDescriptorOf(decl, c, { installId: INSTALL, archiveSha256: 'a'.repeat(64), server: 'synth', mountId: MOUNT, sandboxKey: 'k', runnerId: 'r', observed: { name: decl.name }, signature: 'b'.repeat(64) });
+  const descriptor = (c = conf(), toolRoles: string[] | null = null) => dataPlugins.toolDescriptorOf(decl, c, { installId: INSTALL, archiveSha256: 'a'.repeat(64), server: 'synth', mountId: MOUNT, sandboxKey: 'k', runnerId: 'r', observed: { name: decl.name }, signature: 'b'.repeat(64), toolRoles });
 
   it('REQ-DP-004 数据插件工具撤回、签名变化、绑定失效或角色收窄后不再显示', async () => {
     const now = { value: { descriptor: descriptor(), ceilingRoles: null, roles: null, refusal: null } as Awaited<ReturnType<RevealDataToolSource['now']>> };
@@ -446,6 +446,11 @@ describe('REQ-DP-004 数据插件句柄的显示复判（规格 023 AC15）', ()
     expect((await s.reveal([a])).results[0]!.reason).toBe('not-permitted');
     // Role narrowed for the space.
     now.value = { descriptor: descriptor(), ceilingRoles: null, roles: ['nurse'], refusal: null };
+    expect((await s.reveal([a])).results[0]!.reason).toBe('not-permitted');
+    // Spec 056 P1: the tool's role rule leaves out the caller's role (or denies every role).
+    now.value = { descriptor: descriptor(conf(), ['nurse']), ceilingRoles: null, roles: null, refusal: null };
+    expect((await s.reveal([a])).results[0]!.reason).toBe('not-permitted');
+    now.value = { descriptor: descriptor(conf(), []), ceilingRoles: null, roles: null, refusal: null };
     expect((await s.reveal([a])).results[0]!.reason).toBe('not-permitted');
     // The confirmation no longer declares the identifier, or the purpose was removed.
     now.value = { descriptor: descriptor(conf({ identifiers: {} })), ceilingRoles: null, roles: null, refusal: null };

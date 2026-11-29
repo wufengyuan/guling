@@ -112,6 +112,9 @@ describe('AC14 控制台写操作的审计与类别', () => {
     await expectAudit('data-tool.confirmed', 'data-plugin');
     await ok(s.req('PUT', `/api/admin/spaces/${s.spaceId}/data-plugins/${dataInstall}/roles`, s.cookies.ta1!, { ceilingRoles: ['doctor'] }), 200);
     await expectAudit('data-plugin.space-roles', 'data-plugin');
+    // Spec 056 P1: a data tool's role whitelist (tenant admins), audited `data-tool.roles`.
+    await ok(s.req('PUT', `/api/admin/data-plugins/${dataInstall}/tools/synth/count_by_ward/roles`, s.cookies.ta1!, { roles: ['doctor'] }), 200);
+    await expectAudit('data-tool.roles', 'data-plugin');
     await ok(s.req('POST', `/api/admin/data-plugins/${dataInstall}/restart`, s.cookies.ta1!), 202);
     await expectAudit('data-plugin.restarted', 'data-plugin');
 

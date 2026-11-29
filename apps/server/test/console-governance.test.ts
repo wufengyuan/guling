@@ -90,6 +90,32 @@ describe('规格 056 包 A 治理总览接口', () => {
     await auditor.close();
   });
 
+  it('REQ-DP-003 数据插件工具角色 PUT：未登录 401、请求体按文档校验、交给数据插件服务、未启用 503', async () => {
+    const INSTALL = '00000000-0000-4000-8000-0000000000e2';
+    const url = `/api/admin/data-plugins/${INSTALL}/tools/lab/query_results/roles`;
+    const calls: unknown[] = [];
+    const deps = { ...withRoles(['tenant_admin']), dataPlugins: { putToolRoles: async (_p: Principal, installId: string, server: string, tool: string, roles: string[] | null) => (calls.push([installId, server, tool, roles]), { installId, server, tool, roles, extra: 'never-leaves' }) } as never };
+    const app = await buildApp(deps, { cookieSecure: false, logLevel: 'silent' });
+    expect((await app.inject({ method: 'PUT', url, payload: { roles: ['doctor'] } })).statusCode).toBe(401);
+    const cookie = await login(app);
+    for (const payload of [{}, { roles: ['Doctor!'] }, { roles: Array.from({ length: 17 }, () => 'doctor') }, { roles: ['doctor'], more: 1 }]) {
+      expect((await app.inject({ method: 'PUT', url, payload, headers: { cookie } })).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect((await app.inject({ method: 'PUT', url: `/api/admin/data-plugins/${INSTALL}/tools/Bad Server/query_results/roles`, payload: { roles: null }, headers: { cookie } })).statusCode).toBe(400);
+    const ok = await app.inject({ method: 'PUT', url, payload: { roles: ['doctor'] }, headers: { cookie } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ installId: INSTALL, server: 'lab', tool: 'query_results', roles: ['doctor'] });
+    expect((await app.inject({ method: 'PUT', url, payload: { roles: null }, headers: { cookie } })).json()).toMatchObject({ roles: null });
+    expect(calls).toEqual([[INSTALL, 'lab', 'query_results', ['doctor']], [INSTALL, 'lab', 'query_results', null]]);
+    await app.close();
+    const bare = await buildApp(withRoles(['tenant_admin']), { cookieSecure: false, logLevel: 'silent' });
+    const c2 = await login(bare);
+    const r = await bare.inject({ method: 'PUT', url, payload: { roles: ['doctor'] }, headers: { cookie: c2 } });
+    expect(r.statusCode).toBe(503);
+    expect(r.json()).toMatchObject({ code: 'data-plugins-unavailable' });
+    await bare.close();
+  });
+
   it('没有治理服务时 503', async () => {
     const app = await buildApp(stubDeps(), { cookieSecure: false, logLevel: 'silent' });
     const cookie = await login(app);

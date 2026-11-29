@@ -185,13 +185,13 @@ export class PgRevealDataToolSource implements RevealDataToolSource {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
       tx.query<{
         install_id: string; archive_sha256: Buffer; server: string; ceiling_roles: string[] | null; roles: string[] | null; refusal: string | null;
-        declared: dataPlugins.DataToolDecl | null; confirmed: dataPlugins.Confirmation | null; observed: dataPlugins.ObservedTool | null; signature: Buffer | null;
-      }>('select install_id, archive_sha256, server, ceiling_roles, roles, refusal, declared, confirmed, observed, signature from reveal_data_tool($1, $2, $3)', [sessionId, mountId, tool]),
+        declared: dataPlugins.DataToolDecl | null; confirmed: dataPlugins.Confirmation | null; observed: dataPlugins.ObservedTool | null; signature: Buffer | null; tool_roles: string[] | null;
+      }>('select install_id, archive_sha256, server, ceiling_roles, roles, refusal, declared, confirmed, observed, signature, tool_roles from reveal_data_tool($1, $2, $3)', [sessionId, mountId, tool]),
     );
     const r = rows[0];
     if (r === undefined || r.declared === null || r.confirmed === null || r.observed === null || r.signature === null) return undefined;
     if (dataPlugins.confirmationProblem(r.declared, r.confirmed) !== undefined) return undefined;
-    const descriptor: DataToolDescriptor = dataPlugins.toolDescriptorOf(r.declared, r.confirmed, { installId: r.install_id, archiveSha256: r.archive_sha256.toString('hex'), server: r.server, mountId, sandboxKey: '', runnerId: '', observed: r.observed, signature: r.signature.toString('hex') });
+    const descriptor: DataToolDescriptor = dataPlugins.toolDescriptorOf(r.declared, r.confirmed, { installId: r.install_id, archiveSha256: r.archive_sha256.toString('hex'), server: r.server, mountId, sandboxKey: '', runnerId: '', observed: r.observed, signature: r.signature.toString('hex'), toolRoles: r.tool_roles });
     return { descriptor, ceilingRoles: r.ceiling_roles, roles: r.roles, refusal: r.refusal };
   }
 }

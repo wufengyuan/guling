@@ -43,13 +43,14 @@ export class PgDataMountSource implements DataMountSource {
   }
 
   async catalog(credentialHash: string, mountId: string, m: DataMountContext): Promise<{ generation: number; tools: DataToolDescriptor[] }> {
-    const rows = (await this.db.platformQuery<{ tool: string; declared: dataPlugins.DataToolDecl; confirmed: dataPlugins.Confirmation; observed: { name: string; description?: string; inputSchema?: unknown } | null; signature: Buffer | null; generation: string | number }>(
+    const rows = (await this.db.platformQuery<{ tool: string; declared: dataPlugins.DataToolDecl; confirmed: dataPlugins.Confirmation; observed: { name: string; description?: string; inputSchema?: unknown } | null; signature: Buffer | null; generation: string | number; tool_roles: string[] | null }>(
       'select * from data_tool_catalog($1, $2)', [credentialHash, mountId])).rows;
     const tools: DataToolDescriptor[] = [];
     for (const r of rows) {
-      // A row that does not parse as a tight confirmation of its declaration is not served (fail closed).
+      // A row that does not parse as a tight confirmation of its declaration is not served (fail closed). `tool_roles` (spec
+      // 056 P1) is passed as read: core refuses every role for a malformed rule.
       if (r.observed === null || r.signature === null || dataPlugins.confirmationProblem(r.declared, r.confirmed) !== undefined) continue;
-      tools.push(dataPlugins.toolDescriptorOf(r.declared, r.confirmed, { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, mountId, sandboxKey: m.sandboxKey ?? '', runnerId: m.runnerId ?? '', observed: r.observed, signature: r.signature.toString('hex') }));
+      tools.push(dataPlugins.toolDescriptorOf(r.declared, r.confirmed, { installId: m.installId, archiveSha256: m.archiveSha256, server: m.server, mountId, sandboxKey: m.sandboxKey ?? '', runnerId: m.runnerId ?? '', observed: r.observed, signature: r.signature.toString('hex'), toolRoles: r.tool_roles }));
     }
     return { generation: rows.length > 0 ? Number(rows[0]!.generation) : m.generation, tools };
   }
@@ -233,6 +234,27 @@ export class PgDataPluginRepository implements R {
       `insert into data_plugin_space_roles (tenant_id, install_id, space_id, ceiling_roles, roles, updated_by) values ($1, $2, $3, $4, $5, $6)
        on conflict (tenant_id, install_id, space_id) do update set ceiling_roles = excluded.ceiling_roles, roles = excluded.roles, updated_by = excluded.updated_by, updated_at = now()`,
       [tenantId, installId, spaceId, r.ceiling, r.roles, actor]));
+  }
+
+  /** Spec 056 P1: role names defined in the tenant (`member` plus every space member's roles), at most 256. */
+  async tenantRoleNames(tenantId: string): Promise<string[]> {
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<{ role: string }>('select distinct x as role from space_members m, unnest(m.roles) x order by 1 limit 255'));
+    return [...new Set(['member', ...r.rows.map((x) => x.role)])];
+  }
+
+  /** Spec 056 P1 (migration 0056): the install's per-tool role rules, keyed `${server}/${tool}`. */
+  async toolRoleRules(tenantId: string, installId: string): Promise<Map<string, string[]>> {
+    const r = await this.db.withTenant(tenantId, (tx) => tx.query<{ server: string; tool: string; roles: string[] }>('select server, tool, roles from data_tool_role_rules where install_id = $1', [installId]));
+    return new Map(r.rows.map((x) => [`${x.server}/${x.tool}`, x.roles]));
+  }
+
+  async putToolRoleRule(tenantId: string, installId: string, server: string, tool: string, roles: string[] | null, actor: string): Promise<void> {
+    await this.db.withTenant(tenantId, (tx) => roles === null
+      ? tx.query('delete from data_tool_role_rules where install_id = $1 and server = $2 and tool = $3', [installId, server, tool])
+      : tx.query(
+        `insert into data_tool_role_rules (tenant_id, install_id, server, tool, roles, updated_by) values ($1, $2, $3, $4, $5, $6)
+         on conflict (tenant_id, install_id, server, tool) do update set roles = excluded.roles, updated_by = excluded.updated_by, updated_at = now()`,
+        [tenantId, installId, server, tool, roles, actor]));
   }
 
   async runtime(tenantId: string) {

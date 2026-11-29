@@ -50,6 +50,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/data-plugins/{installId}/tools/{server}/{tool}/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 设定数据插件一个工具的角色白名单（规格 056 P1）
+         * @description 只有租户管理员（其他人 403，先于查找）。`roles` 为数组时，该工具只对这些角色可用，并且与每个空间的角色上限、空间负责人的收窄**求交**——
+         *     只能收窄，不能放宽；空数组 = 该工具对全部角色不可用。`roles` 为 `null` 删除规则，恢复为只按空间生效角色判定。规则按安装生效（覆盖的所有空间），
+         *     跨版本保留。工具须是该安装声明中的工具（否则 404）；角色须是本单位空间中已定义的角色（`member` 或成员的空间角色），否则 400 `roles-invalid`。
+         *     数据网关在每次 `tools/list` 与 `tools/call`（以及显示复判）时按调用者本人的角色再判定，规则读取失败或格式不对即拒绝。
+         *     写审计 `data-tool.roles`（安装、服务器、工具、角色），审计写入失败则本次修改不生效（503 `audit-unavailable`）。
+         *
+         */
+        put: operations["putDataToolRoles"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/approvals": {
         parameters: {
             query?: never;
@@ -137,6 +162,8 @@ export interface components {
             traceId: string;
         };
         RoleSet: null | string[];
+        /** @description 数据插件工具的角色白名单：null 删除规则（不另限）；空数组表示拒绝全部角色 */
+        ToolRoleRule: string[] | null;
         /**
          * @description `unavailable`：该服务未在本部署启用（界面显示"未启用"）
          * @enum {string}
@@ -175,6 +202,10 @@ export interface components {
             tool: string;
             level: components["schemas"]["Level"];
             purposes: components["schemas"]["Purpose"][];
+            /** @description 规格 056 P1：该工具的角色白名单（null 为无规则） */
+            toolRoles?: components["schemas"]["RoleSet"];
+            /** @description 该工具在本空间的生效角色（空间生效角色 ∩ 工具白名单） */
+            effectiveRoles?: components["schemas"]["RoleSet"];
         };
         PluginPermissionRow: {
             /**
@@ -213,6 +244,8 @@ export interface components {
                 connector: components["schemas"]["SourceState"];
             };
             rows: components["schemas"]["PluginPermissionRow"][];
+            /** @description 本单位空间中已定义的角色名（数据插件工具白名单的可选项） */
+            roleNames: string[];
         };
         ApprovalMeta: {
             id: components["schemas"]["Id"];
@@ -358,6 +391,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginPermissions"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    putDataToolRoles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                installId: components["schemas"]["Id"];
+                server: string;
+                tool: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    roles: components["schemas"]["ToolRoleRule"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已保存的规则 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        installId: components["schemas"]["Id"];
+                        server: string;
+                        tool: string;
+                        roles: components["schemas"]["ToolRoleRule"];
+                    };
                 };
             };
             400: components["responses"]["Error"];

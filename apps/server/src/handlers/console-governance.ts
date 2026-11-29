@@ -22,6 +22,12 @@ export function consoleGovernanceHandlers(deps: ServerDeps): Record<string, Hand
       return send(reply, svc().approvals(p(req), { ...(q.status === undefined ? {} : { status: q.status }), ...(q.spaceId === undefined ? {} : { spaceId: q.spaceId }) }));
     },
     getRuntimeOverview: async (req, reply) => send(reply, svc().runtime(p(req))),
+    // Spec 056 P1: a data tool's role whitelist — DataPluginService authorises (tenant admins), validates and audits.
+    putDataToolRoles: async (req, reply) => {
+      if (deps.dataPlugins === undefined) throw new DomainError('unavailable', '数据插件暂不可用', { publicCode: 'data-plugins-unavailable' });
+      const a = req.params as { installId: string; server: string; tool: string };
+      return send(reply, deps.dataPlugins.putToolRoles(p(req), a.installId, a.server, a.tool, (req.body as { roles: string[] | null }).roles));
+    },
     getSpaceKernelProfile: async (req, reply) => send(reply, svc().kernelProfile(p(req), (req.params as { spaceId: string }).spaceId)),
   };
 }

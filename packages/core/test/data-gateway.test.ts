@@ -6,7 +6,7 @@ import { domainOnlyRequired, involvesPatientData } from '../src/personal-instanc
 import { rulePdp, type Decision } from '../src/tool-policy.ts';
 import { DATA_REFUSAL_TEXT, dataAllowlist, dataPostChecks, dataPreChecks, dataReachableTools, dataResultMaxChars, executableWithDataMounts, toolDescriptorOf, type DataToolDecl } from '../src/data-plugins/index.ts';
 
-const ref = { installId: 'i1', archiveSha256: 'a'.repeat(64), server: 'synth', mountId: 'abcdefghijklmnop', sandboxKey: 'sb-x', runnerId: 'r', observed: { name: 't' } };
+const ref = { installId: 'i1', archiveSha256: 'a'.repeat(64), server: 'synth', mountId: 'abcdefghijklmnop', sandboxKey: 'sb-x', runnerId: 'r', observed: { name: 't' }, toolRoles: null as string[] | null };
 const decl = (d: Partial<DataToolDecl> = {}): DataToolDecl => ({ name: 'count_by_ward', kind: 'read', level: 'L1', purposes: ['clinical'], scopeSupport: 'none', resultFormat: 'json-text', ...d });
 const toolOf = (d: Partial<DataToolDecl> = {}, accepted = false) => {
   const x = decl(d);

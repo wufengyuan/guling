@@ -1,12 +1,53 @@
-// Spec 056 package A (module 3): a space's plugin permission matrix, read-only. Rows: market plugins, data plugins and
-// connector plugins covering the space; columns: scope, state, space disable, role ceiling, the space's narrowing, the
-// effective roles and the confirmed tools. Changes go through the existing write entries (links below), never here.
-import { useQuery } from '@tanstack/react-query';
-import { Alert, Empty, Select, Space, Table, Tag, Typography } from 'antd';
+// Spec 056 package A (module 3): a space's plugin permission matrix. Rows: market plugins, data plugins and connector
+// plugins covering the space; columns: scope, state, space disable, role ceiling, the space's narrowing, the effective
+// roles and the confirmed tools. P1: tenant admins set a data tool's role whitelist here (per install, every space; the
+// server intersects it with each space's roles). Other changes go through the existing write entries (links below).
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, Checkbox, Empty, Modal, Radio, Select, Space, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
-import { governanceApi, type PluginPermissionRow } from '../../api/governance.ts';
+import { governanceApi, type PluginPermissionRow, type PluginTool } from '../../api/governance.ts';
 import { displayText } from '../../text/invisible.ts';
+import { attempt, ROLE_TEXT } from '../shared.tsx';
 import { PURPOSE_TEXT, ROLE_SET_TEXT, ReadError, useManagedSpaces } from './common.tsx';
+
+const roleLabel = (r: string) => ROLE_TEXT[r] ?? r;
+const roleSetLabel = (r: string[] | null | undefined) => (r === null || r === undefined || r.length === 0 ? ROLE_SET_TEXT(r) : r.map(roleLabel).join('、'));
+
+interface ToolTarget {
+  installId: string;
+  pluginName: string;
+  tool: PluginTool;
+}
+
+/** Spec 056 P1: one data tool's role whitelist (tenant admins). "不另限" removes the rule. */
+function ToolRolesDialog({ target, roleNames, onClose, onSaved }: { target: ToolTarget; roleNames: string[]; onClose: () => void; onSaved: () => void }) {
+  const initial = target.tool.toolRoles ?? null;
+  const [limited, setLimited] = useState(initial !== null);
+  const [picked, setPicked] = useState<string[]>(initial ?? []);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    const r = await attempt(() => governanceApi.putDataToolRoles(target.installId, target.tool.server, target.tool.tool, limited ? picked : null));
+    setSaving(false);
+    if (r !== undefined) onSaved();
+  };
+  return (
+    <Modal open title={`工具角色：${displayText(`${target.tool.server}.${target.tool.tool}`)}`} okText="保存" cancelText="取消" onOk={() => void save()} confirmLoading={saving} onCancel={onClose} destroyOnHidden>
+      <Typography.Paragraph type="secondary">
+        对 {displayText(target.pluginName)} 覆盖的所有空间生效，并与各空间的角色上限和收窄取交集：只能收窄，不能放宽。
+      </Typography.Paragraph>
+      <Radio.Group value={limited ? 'limited' : 'none'} onChange={(e) => setLimited(e.target.value === 'limited')} style={{ marginBottom: 12 }}>
+        <Space orientation="vertical">
+          <Radio value="none" data-testid="tool-roles-none">不另限（按空间的生效角色）</Radio>
+          <Radio value="limited" data-testid="tool-roles-limited">只允许所选角色（不选即全部拒绝）</Radio>
+        </Space>
+      </Radio.Group>
+      <div>
+        <Checkbox.Group disabled={!limited} value={picked} onChange={(v) => setPicked(v as string[])} options={roleNames.map((r) => ({ value: r, label: roleLabel(r) }))} data-testid="tool-roles-options" />
+      </div>
+    </Modal>
+  );
+}
 
 const KIND_TEXT: Record<string, string> = { market: '市场插件', data: '数据插件', connector: '连接器插件' };
 const SCOPE_TEXT: Record<string, string> = { tenant: '租户', space: '空间' };
@@ -18,6 +59,8 @@ const STATE_TEXT: Record<string, string> = {
 export function PluginPermissionsPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSpaces: { id: string; name: string }[] }) {
   const { spaces, error } = useManagedSpaces(isAdmin, ownedSpaces);
   const [picked, setPicked] = useState<string>();
+  const [editing, setEditing] = useState<ToolTarget>();
+  const qc = useQueryClient();
   const spaceId = picked ?? spaces[0]?.id;
   const q = useQuery({ queryKey: ['governance', 'plugin-permissions', spaceId], queryFn: () => governanceApi.pluginPermissions(spaceId!), enabled: spaceId !== undefined, retry: false });
   if (error !== null && error !== undefined) return <Alert type="error" showIcon title="空间列表读取失败" />;
@@ -66,10 +109,21 @@ export function PluginPermissionsPage({ isAdmin, ownedSpaces }: { isAdmin: boole
               { title: '本空间收窄', dataIndex: 'roles', render: (r: string[] | null, row: PluginPermissionRow) => (row.kind === 'data' ? ROLE_SET_TEXT(r) : '—') },
               { title: '生效角色', dataIndex: 'effectiveRoles', render: (r: string[] | null, row: PluginPermissionRow) => (row.kind === 'data' ? ROLE_SET_TEXT(r) : '空间成员') },
               {
-                title: '已确认工具', dataIndex: 'tools',
-                render: (tools: PluginPermissionRow['tools']) => (tools.length === 0 ? '—' : (
-                  <Space orientation="vertical" size={0}>
-                    {tools.map((t) => <span key={`${t.server}/${t.tool}`}>{displayText(`${t.server}.${t.tool}`)} <Tag>{t.level}</Tag>{t.purposes.map((p) => PURPOSE_TEXT[p] ?? p).join('、')}</span>)}
+                title: '已确认工具（工具角色）', dataIndex: 'tools',
+                render: (tools: PluginPermissionRow['tools'], row: PluginPermissionRow) => (tools.length === 0 ? '—' : (
+                  <Space orientation="vertical" size={2}>
+                    {tools.map((t) => (
+                      <span key={`${t.server}/${t.tool}`} data-testid="plugin-tool">
+                        {displayText(`${t.server}.${t.tool}`)} <Tag>{t.level}</Tag>{t.purposes.map((p) => PURPOSE_TEXT[p] ?? p).join('、')}
+                        {' · '}
+                        <Typography.Text type={t.toolRoles === null || t.toolRoles === undefined ? 'secondary' : undefined} data-testid="tool-effective-roles">
+                          {t.toolRoles === null || t.toolRoles === undefined ? '工具不另限' : `工具限：${roleSetLabel(t.toolRoles)}`}；生效：{roleSetLabel(t.effectiveRoles)}
+                        </Typography.Text>
+                        {isAdmin && row.kind === 'data' ? (
+                          <Button size="small" type="link" data-testid="edit-tool-roles" onClick={() => setEditing({ installId: row.id, pluginName: row.title ?? row.name, tool: t })}>设置角色</Button>
+                        ) : null}
+                      </span>
+                    ))}
                   </Space>
                 )),
               },
@@ -78,8 +132,20 @@ export function PluginPermissionsPage({ isAdmin, ownedSpaces }: { isAdmin: boole
             ]}
           />
           <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-            只读总览。市场插件与连接器插件对能进入本空间的成员生效；数据插件另按角色上限与本空间收窄判定，每次调用由数据网关按调用者本人再判定。
+            市场插件与连接器插件对能进入本空间的成员生效；数据插件另按角色上限、本空间收窄与逐工具角色判定（取交集），每次调用由数据网关按调用者本人再判定。
+            {isAdmin ? '租户管理员可在"已确认工具"中逐个工具设置角色。' : ''}
           </Typography.Paragraph>
+          {editing !== undefined ? (
+            <ToolRolesDialog
+              target={editing}
+              roleNames={m.roleNames}
+              onClose={() => setEditing(undefined)}
+              onSaved={() => {
+                setEditing(undefined);
+                void qc.invalidateQueries({ queryKey: ['governance', 'plugin-permissions'] });
+              }}
+            />
+          ) : null}
         </>
       ) : null}
     </div>

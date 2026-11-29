@@ -110,9 +110,10 @@ describe('规格 056 包 A 控制台外壳与治理页', () => {
         body: {
           spaceId: SPACE, spaceName: '心内科', localTools: false, allowMemberPluginInstalls: true, sources: { market: 'ok', data: 'ok', connector: 'unavailable' },
           rows: [
-            { kind: 'data', id: ID, name: 'lab-data', title: '检验数据（合成）', version: '2.0.0', scope: 'tenant', state: 'ready', effective: true, disabled: false, disableId: null, ceilingRoles: ['doctor', 'nurse'], roles: ['doctor'], effectiveRoles: ['doctor'], tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'] }] },
+            { kind: 'data', id: ID, name: 'lab-data', title: '检验数据（合成）', version: '2.0.0', scope: 'tenant', state: 'ready', effective: true, disabled: false, disableId: null, ceilingRoles: ['doctor', 'nurse'], roles: ['doctor'], effectiveRoles: ['doctor'], tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'], toolRoles: null, effectiveRoles: ['doctor'] }] },
             { kind: 'market', id: '0f0e0d0c-0b0a-4908-8706-050403020101', name: 'pkg-off', title: null, version: '1.0.0', scope: 'space', state: 'active', effective: false, disabled: true, disableId: ID, ceilingRoles: null, roles: null, effectiveRoles: null, tools: [] },
           ],
+          roleNames: ['doctor', 'member', 'nurse'],
         },
       },
     });
@@ -125,6 +126,52 @@ describe('规格 056 包 A 控制台外壳与治理页', () => {
     expect(within(matrix).getByRole('link', { name: '禁用 / 更新' }).getAttribute('href')).toBe('#/console/installs');
     expect(screen.getByTestId('local-tools').textContent).toContain('关闭');
     expect(screen.getByText('连接器插件：本部署未启用')).toBeTruthy();
+  });
+
+  it('REQ-DP-003 租户管理员逐工具设置角色（规格 056 P1）：保存后重新读取；空间负责人没有设置入口', async () => {
+    let rule: string[] | null = null;
+    const matrix = () => ({
+      body: {
+        spaceId: SPACE, spaceName: '心内科', localTools: false, allowMemberPluginInstalls: false, sources: { market: 'ok', data: 'ok', connector: 'ok' },
+        rows: [{ kind: 'data', id: ID, name: 'lab-data', title: '检验数据（合成）', version: '2.0.0', scope: 'tenant', state: 'ready', effective: true, disabled: false, disableId: null, ceilingRoles: null, roles: null, effectiveRoles: null,
+          tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'], toolRoles: rule, effectiveRoles: rule }] }],
+        roleNames: ['doctor', 'member', 'nurse'],
+      },
+    });
+    const calls = mockApi({
+      'GET /api/admin/spaces': { body: [{ id: SPACE, name: '心内科', status: 'active' }] },
+      'GET /api/admin/plugin-permissions?spaceId=33333333-3333-4333-8333-333333333333': () => matrix(),
+      [`PUT /api/admin/data-plugins/${ID}/tools/lab/query_results/roles`]: (body: unknown) => {
+        rule = (body as { roles: string[] | null }).roles;
+        return { body: { installId: ID, server: 'lab', tool: 'query_results', roles: rule } };
+      },
+    });
+    const user = userEvent.setup();
+    renderWith(<PluginPermissionsPage isAdmin ownedSpaces={[]} />);
+    expect((await screen.findByTestId('tool-effective-roles')).textContent).toContain('工具不另限');
+    await user.click(screen.getByTestId('edit-tool-roles'));
+    await user.click(await screen.findByText('只允许所选角色（不选即全部拒绝）'));
+    await user.click(screen.getByLabelText('nurse'));
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+    await waitFor(() => expect(calls.some((c) => c.key.startsWith('PUT '))).toBe(true));
+    expect(calls.find((c) => c.key.startsWith('PUT '))!.body).toEqual({ roles: ['nurse'] });
+    await waitFor(() => expect(screen.getByTestId('tool-effective-roles').textContent).toContain('工具限：nurse'));
+  });
+
+  it('REQ-DP-003 空间负责人看到工具角色但没有设置入口', async () => {
+    mockApi({
+      'GET /api/admin/plugin-permissions?spaceId=33333333-3333-4333-8333-333333333333': {
+        body: {
+          spaceId: SPACE, spaceName: '心内科', localTools: false, allowMemberPluginInstalls: false, sources: { market: 'ok', data: 'ok', connector: 'ok' },
+          rows: [{ kind: 'data', id: ID, name: 'lab-data', title: '检验数据（合成）', version: '2.0.0', scope: 'tenant', state: 'ready', effective: true, disabled: false, disableId: null, ceilingRoles: null, roles: null, effectiveRoles: null,
+            tools: [{ server: 'lab', tool: 'query_results', level: 'L2', purposes: ['clinical'], toolRoles: [], effectiveRoles: [] }] }],
+          roleNames: ['doctor'],
+        },
+      },
+    });
+    renderWith(<PluginPermissionsPage isAdmin={false} ownedSpaces={[{ id: SPACE, name: '心内科' }]} />);
+    expect((await screen.findByTestId('tool-effective-roles')).textContent).toContain('工具限：全部拒绝');
+    expect(screen.queryByTestId('edit-tool-roles')).toBeNull();
   });
 
   it('REQ-APR-001 审批总览只显示元数据与计数', async () => {

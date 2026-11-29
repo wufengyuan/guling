@@ -14,7 +14,7 @@ import type { GuardOptions } from '../injection-guard.ts';
 import { reviewToolMetadata } from '../review-guard.ts';
 import { sensitiveFindings } from '../workspace.ts';
 import { allowlistEntryProblem, deniedSet, judgeResolution, parseIp, sandboxPortOf, validHostname, type AllowlistEntry, type ResolutionReason } from './addresses.ts';
-import { carriesOver, confirmationProblem, effectiveRoles, nextSpaceRoles, observedToolProblem, toolSignature, type Confirmation, type ObservedTool } from './confirmation.ts';
+import { carriesOver, confirmationProblem, effectiveRoles, nextSpaceRoles, observedToolProblem, TOOL_ROLE_NAME, TOOL_ROLES_MAX, toolEffectiveRoles, toolSignature, type Confirmation, type ObservedTool } from './confirmation.ts';
 import type { DataDeclaration, DataServerDecl, DataToolDecl } from './declaration.ts';
 import { dataSandboxIdOf, installSandboxIdOf, SANDBOX_TIERS, sandboxKeyOf, type SandboxTier } from './mounts.ts';
 import { dataRunnerVerdict, type DataRunnerVerdict, type SupervisorVerdict } from './verdict.ts';
@@ -81,6 +81,10 @@ export interface DataPluginRepository {
   spaceRoles(tenantId: string, installId: string, spaceId: string): Promise<SpaceRolesRow | undefined>;
   /** Spec 045: every space's ceiling and narrowing of one install (spaces without a row are absent). */
   spaceRolesOf?(tenantId: string, installId: string): Promise<Map<string, SpaceRolesRow>>;
+  /** Spec 056 P1: the install's per-tool role rules (`${server}/${tool}` → roles; absent key = no rule). */
+  toolRoleRules?(tenantId: string, installId: string): Promise<Map<string, string[]>>;
+  /** Spec 056 P1: writes (roles) or removes (null) one tool's role rule. */
+  putToolRoleRule?(tenantId: string, installId: string, server: string, tool: string, roles: string[] | null, actor: string): Promise<void>;
   putSpaceRoles(tenantId: string, installId: string, spaceId: string, r: SpaceRolesRow, actor: string): Promise<void>;
   runtime(tenantId: string): Promise<RuntimeRow[]>;
   putRuntime(tenantId: string, r: RuntimeRow): Promise<void>;
@@ -170,6 +174,8 @@ export interface DataPluginServiceDeps {
   drainMinutes?: number;
   /** Space roles defined for a space (role names a member may carry there). */
   spaceRoleNames?(tenantId: string, spaceId: string): Promise<string[] | undefined>;
+  /** Spec 056 P1: role names defined anywhere in the tenant (`member` plus every space member's roles). */
+  tenantRoleNames?(tenantId: string): Promise<string[]>;
   /** Evidence: the session's reported tool call and the adapter of a kernel version. */
   toolCall?(tenantId: string, sessionId: string, toolCallId: string): Promise<{ name: string; startedAt: Date; updatedAt: Date } | undefined>;
   adapter?(kernelVersion: string): { mountedToolName(mount: string, tool: string): string; toolOrigin(name: string): { kind: string; server?: string } } | undefined;
@@ -614,6 +620,33 @@ export class DataPluginService {
     });
   }
 
+  /**
+   * Spec 056 P1: a data tool's role whitelist (tenant admins only). `roles` null removes the rule (the space's effective
+   * roles apply unchanged); an array keeps only those roles — intersected with every space's ceiling and narrowing, so it
+   * can only narrow. The tool must be declared by the install; roles must be defined in the tenant. Audit in the same
+   * transaction (failure refuses the change).
+   */
+  async putToolRoles(p: Principal, installId: string, server: string, tool: string, roles: string[] | null): Promise<{ installId: string; server: string; tool: string; roles: string[] | null }> {
+    this.requireAdmin(p);
+    const i = await this.install(p.tenantId, installId).catch(() => undefined);
+    if (i === undefined) throw notFound();
+    if (i.declaration.servers.find((s) => s.serverName === server)?.tools.some((t) => t.name === tool) !== true) throw notFound();
+    if (this.d.repo.putToolRoleRule === undefined || this.d.tenantRoleNames === undefined) throw dataUnavailable();
+    let next: string[] | null = null;
+    if (roles !== null) {
+      if (!Array.isArray(roles) || roles.length > TOOL_ROLES_MAX || !roles.every((r) => typeof r === 'string' && TOOL_ROLE_NAME.test(r))) throw new DomainError('invalid', '角色无效', { publicCode: 'roles-invalid' });
+      const known = await this.d.tenantRoleNames(p.tenantId);
+      const unknown = roles.filter((r) => !known.includes(r));
+      if (unknown.length > 0) throw new DomainError('invalid', '角色不存在于本单位的空间', { publicCode: 'roles-invalid', details: unknown.slice(0, 16) });
+      next = [...new Set(roles)].toSorted();
+    }
+    return this.granting(p.tenantId, async () => {
+      await this.d.repo.putToolRoleRule!(p.tenantId, installId, server, tool, next, p.memberId);
+      await this.d.audit.record({ type: 'data-tool.roles', tenantId: p.tenantId, actor: p.memberId, target: installId, after: { installId, server, tool, roles: next } });
+      return { installId, server, tool, roles: next };
+    });
+  }
+
   // ── Spec 045: the console's space views (read only; authorisation before lookup; caps without truncation) ──────────
 
   private async directory(tenantId: string) {
@@ -667,7 +700,7 @@ export class DataPluginService {
       const runtime = await this.d.tx.inTenant(p.tenantId, () => this.d.repo.runtime(p.tenantId));
       const out: Record<string, unknown>[] = [];
       for (const i of installs) {
-        const [tools, bindings, roles] = await this.d.tx.inTenant(p.tenantId, async () => [await this.d.repo.tools(p.tenantId, i.installId), await this.d.repo.bindings(p.tenantId, i.installId), await this.d.repo.spaceRolesOf!(p.tenantId, i.installId)] as const);
+        const [tools, bindings, roles, rules] = await this.d.tx.inTenant(p.tenantId, async () => [await this.d.repo.tools(p.tenantId, i.installId), await this.d.repo.bindings(p.tenantId, i.installId), await this.d.repo.spaceRolesOf!(p.tenantId, i.installId), await this.toolRules(p.tenantId, i.installId)] as const);
         const confirmed = tools.filter((t) => t.archiveSha256 === i.archiveSha256 && t.state === 'confirmed' && t.confirmed !== null && t.confirmedSignature !== null && t.confirmedSignature === t.observedSignature);
         if (confirmed.length > SPACE_DATA_TOOLS_CAP) throw tooLarge();
         const r = roles.get(spaceId) ?? { ceiling: null, roles: null };
@@ -675,7 +708,11 @@ export class DataPluginService {
         out.push({
           installId: i.installId, entryId: i.entryId, title: i.title === '' ? null : i.title, versionId: i.versionId, version: i.version ?? '', scope: i.scope,
           bindingsComplete: this.bindingsComplete(i, bindings), sandbox: this.sandboxOf(i, runtime),
-          tools: confirmed.map((t) => ({ server: t.server, tool: t.tool, level: t.confirmed!.level, purposes: [...t.confirmed!.purposes] })),
+          tools: confirmed.map((t) => {
+            const rule = rules.get(`${t.server}/${t.tool}`) ?? null;
+            // A malformed rule shows as "no role" (the gateway refuses it the same way).
+            return { server: t.server, tool: t.tool, level: t.confirmed!.level, purposes: [...t.confirmed!.purposes], toolRoles: rule, effectiveRoles: toolEffectiveRoles(effectiveRoles(r.ceiling, r.roles), rule) ?? [] };
+          }),
           disabled: d !== undefined, disableId: d?.id ?? null, ceilingRoles: r.ceiling, roles: r.roles, effectiveRoles: effectiveRoles(r.ceiling, r.roles),
         });
       }
@@ -684,6 +721,11 @@ export class DataPluginService {
       if (error instanceof DomainError) throw error;
       throw dataUnavailable(error);
     }
+  }
+
+  /** Spec 056 P1: the install's tool rules; a deployment without the table reads none (no rule = current behaviour). */
+  private async toolRules(tenantId: string, installId: string): Promise<Map<string, string[]>> {
+    return this.d.repo.toolRoleRules === undefined ? new Map() : this.d.repo.toolRoleRules(tenantId, installId);
   }
 
   async restart(p: Principal, installId: string): Promise<void> {
