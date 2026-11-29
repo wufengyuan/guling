@@ -111,7 +111,7 @@ describe('REQ-EGR-002 出域判定（规格 013 AC4）', () => {
     const route = await svc.route(auth, 'cloud-a');
     const err = await svc.checkEgress(auth, route, { messages: [{ role: 'user', content: '病历号 SYN12345678 的血钾' }] }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GatewayError);
-    expect(err).toMatchObject({ status: 403, code: 'egress_denied', message: '请求包含真实标识，已拒绝出域', rules: ['synth-mrn'] });
+    expect(err).toMatchObject({ status: 403, code: 'egress_denied', message: '出域网关拒绝：内容含疑似真实标识（租户自定义标识）', rules: ['synth-mrn'] });
     await svc.checkEgress(auth, route, { messages: [{ role: 'user', content: '患者 h_abcdefghijklmnopqrst 的血钾' }] });
     expect(audits.map((a) => a.type)).toEqual(['egress.denied', 'egress.allowed']);
     expect(audits[0]).toMatchObject({ tenantId: T, actor: 'system', target: INSTANCE, after: { model: 'cloud-a', backend: 'openai-compatible', rules: [{ rule: 'synth-mrn', count: 1 }] } });

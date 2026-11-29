@@ -109,6 +109,7 @@ export { canaryText, scriptedPresetReply, scriptedSupervisorReply, type CanaryHm
 export { replaceUnits, reviewToolMetadata, supervisedInspect, type GuardResult, type ReviewContext, type ReviewPort } from './review-guard.ts';
 export { BATCH_MAX_CHARS, BATCH_MAX_UNITS, QUEUE_GLOBAL_LIMIT, ReviewFailed, SUPERVISOR_PROMPT_VERSION, SUPERVISOR_SYSTEM_PROMPT, Supervisor, batchesOf, parseReviewOutput, type ReviewFailure, type SupervisorBackend, type SupervisorOptions, type UnitVerdict } from './review-supervisor.ts';
 export { DEFAULT_MODEL, GatewayError, MAIN_THREAD_SCAN_CHARS, ModelGatewayService, ModelKeySource, mediaParts, withoutImages, type EgressDecision, type MediaParts, type EgressTiming, type ReviewCounts, type GatewayAuth, type InstanceFacts, type ModelKeyReader, type ModelInstanceAuth, type ModelRoute, type ModelRouteSource, type ResolvedRoute, type TenantProvider, type UsageOutcome, type UsageRow, type UsageSink } from './model-gateway.ts';
+export { GATEWAY_TURN_MESSAGES, TURN_FAILED, identifierRefusalMessage, turnFailureMessage } from './turn-failure.ts';
 export { INJECTION_PLACEHOLDER, INJECTION_RULES, MAX_INSPECTED_PARTS, inspectText, inspectValue, metadataProblem, parseInternalDomains, type GuardOptions, type InjectionHit } from './injection-guard.ts';
 export { AuthService, loginEvent, loginFailedEvent, type AuthServiceDeps, type LoginFailureReason, type LoginMethod, type LoginOutcome, type TenantDirectory } from './auth-service.ts';
 export {

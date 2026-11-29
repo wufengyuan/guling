@@ -340,7 +340,9 @@ describe('NFR-SEC-002 全链路泄漏扫描（规格 015 AC3，真实数据库 +
     expect((await eventsOf(allowed)).some((e) => e.type === 'turn.end')).toBe(true);
     const denied = await session(cloud);
     await say(denied, `[[say:不应出现]] 身份证号 ${SYNTH_ID} 的血钾`);
-    expect((await eventsOf(denied)).some((e) => e.type === 'turn.failed')).toBe(true);
+    const failed = (await eventsOf(denied)).find((e) => e.type === 'turn.failed');
+    // The member sees why (rule label only), never the identifier itself.
+    expect(failed?.message).toBe('出域网关拒绝：内容含疑似真实标识（身份证号）');
     const egressAudits = (await owner.withOwner((tx) => tx.query<{ type: string }>("select type from audit_events where tenant_id = $1 and type like 'egress.%'", [tenantId]))).rows.map((r) => r.type);
     expect(egressAudits.toSorted()).toEqual(['egress.allowed', 'egress.denied']);
 

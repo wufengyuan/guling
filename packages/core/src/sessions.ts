@@ -15,6 +15,7 @@ import type { KernelRegistry, PersonalAcquire, RuntimePool } from './runtime-poo
 import type { PluginDraftBinding, PluginSessionResolver } from './plugins/types.ts';
 import type { TenancyService } from './tenancy.ts';
 import { sensitiveFindings, type WorkspaceService } from './workspace.ts';
+import { turnFailureMessage } from './turn-failure.ts';
 import type { HostInstructionFs } from './host-instruction-fs.ts';
 import { AUTHORING_WORKSPACE_SEGMENT, type ExecutableContentSource, type InstructionFile } from './personal-instances.ts';
 import type { EffectivePluginSetSource, PluginArchiveRef } from './dsh-plugins/effective-set.ts';
@@ -1453,8 +1454,9 @@ export class SessionService {
       .catch(() => undefined)
       // Security review L2: base64 only when the turn runs (a queued message holds the decoded bytes only).
       .then(() => this.runTurn(s, driver, text, origin === 'executor' ? 'executor' : 'human', images.map((i): PromptImage => ({ mimeType: i.mimeType, data: i.bytes.toString('base64') }))))
-      .catch(async () => {
-        await this.events.append(s.tenantId, s.id, 'turn.failed', { message: '本轮处理失败' }).catch(() => undefined);
+      // The reason is a recognised gateway refusal or a fixed kernel text, never the kernel's raw error detail.
+      .catch(async (error: unknown) => {
+        await this.events.append(s.tenantId, s.id, 'turn.failed', { message: turnFailureMessage(error) }).catch(() => undefined);
       })
       .finally(() => {
         q.depth--;

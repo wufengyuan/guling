@@ -11,6 +11,7 @@ import { isMemberBackend, isMemberKeyRef, isProviderBackend, providerUrlProblem 
 import { ScopedCache, scopeKey } from './review-cache.ts';
 import { ReviewFailed, SUPERVISOR_PROMPT_VERSION, type UnitVerdict } from './review-supervisor.ts';
 import { UnitCollector } from './review-units.ts';
+import { identifierRefusalMessage } from './turn-failure.ts';
 
 export const DEFAULT_MODEL = 'guling-default';
 
@@ -741,7 +742,7 @@ export class ModelGatewayService {
       const textual = withoutImages(body);
       const findings = await this.ruleScan(auth, textual.body);
       const ruleMs = this.now() - t0;
-      if (findings.length > 0) throw await deny(findings, 'egress_denied', '请求包含真实标识，已拒绝出域');
+      if (findings.length > 0) throw await deny(findings, 'egress_denied', identifierRefusalMessage(findings.map((h) => h.rule)));
 
       // Supervisor review of what neither the provider produced nor the cache knows.
       const t1 = this.now();
@@ -777,7 +778,7 @@ export class ModelGatewayService {
         });
       }
       const reviewMs = this.now() - t1;
-      if (review.flagged > 0) throw await deny([{ rule: 'supervisor-identifier', count: review.flagged }], 'egress_denied', '请求包含真实标识，已拒绝出域', review);
+      if (review.flagged > 0) throw await deny([{ rule: 'supervisor-identifier', count: review.flagged }], 'egress_denied', identifierRefusalMessage(['supervisor-identifier']), review);
 
       // Handle aliases and the outbound re-check (R19 (b)).
       let rewritten: ReturnType<EgressAliases['rewrite']>;

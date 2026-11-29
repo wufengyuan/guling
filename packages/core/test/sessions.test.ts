@@ -338,6 +338,33 @@ describe('REQ-SES-002 原地恢复会话（规格 009）', () => {
     expect(types(events, s.id)).not.toContain('session.recovered');
   });
 
+  it('a failed turn shows a recognised gateway refusal, never the request text', async () => {
+    const replies = [
+      { status: 403, body: { error: { type: 'permission_error', code: 'egress_denied', message: '出域网关拒绝：内容含疑似真实标识（身份证号）', rules: ['cn-id'] } } },
+      { status: 502, body: { error: { type: 'server_error', code: 'backend_rate_limited', message: '模型提供商限流，请稍后再试' } } },
+      { status: 500, body: { error: { type: 'server_error', code: 'x', message: '患者 110101199003071233 内部错误' } } },
+    ];
+    let n = 0;
+    const gw = createServer((_req, res) => {
+      const r = replies[n++ % replies.length]!;
+      res.writeHead(r.status, { 'content-type': 'application/json' }).end(JSON.stringify(r.body));
+    });
+    await new Promise<void>((r) => gw.listen(0, '127.0.0.1', r));
+    const { svc, events } = setup([], { gatewayUrl: `http://127.0.0.1:${(gw.address() as AddressInfo).port}/v1` });
+    try {
+      const s = await svc.create(alice, { spaceId: SPACE, purpose: 'clinical' });
+      const failed = () => events.rows.filter((e) => e.sessionId === s.id && e.type === 'turn.failed').map((e) => (e.payload as { message: string }).message);
+      for (const [i, text] of ['一', '二', '三'].entries()) {
+        await svc.prompt(alice, s.id, text);
+        await expect.poll(failed).toHaveLength(i + 1);
+      }
+      expect(failed()).toEqual(['出域网关拒绝：内容含疑似真实标识（身份证号）', '模型提供商限流，请稍后再试', '本轮处理失败']);
+    } finally {
+      gw.closeAllConnections();
+      await new Promise((r) => gw.close(r));
+    }
+  });
+
   it('AC3: messages and cancel during recovery are refused with 503; in-flight and queued turns fail', async () => {
     // A model gateway that never answers keeps the first turn in flight.
     const hang = createServer(() => undefined);

@@ -233,7 +233,12 @@ class FakeDriver implements KernelDriver {
           body: JSON.stringify({ model: s.model, messages: s.history, tools }),
           signal: abort.signal,
         });
-        if (!res.ok) throw new KernelError('rpc-failed', `model gateway HTTP ${res.status}`);
+        // Like DSH 0.2.2 (provider SDK "<status> <error.message>" inside the ACP internal error): the gateway's text is kept.
+        if (!res.ok) {
+          const failed = (await res.json().catch(() => undefined)) as { error?: { message?: unknown } } | undefined;
+          const reason = typeof failed?.error?.message === 'string' ? failed.error.message : 'status code (no body)';
+          throw new KernelError('rpc-failed', `session/prompt: Internal error: turn failed: ${res.status} ${reason}`);
+        }
         const body = (await res.json()) as { choices: { message: { content: string | null; tool_calls?: { id: string; function: { name: string; arguments: string } }[] } }[] };
         const message = body.choices[0]!.message;
         s.history.push(message);

@@ -109,7 +109,7 @@ describe('REQ-EGR-002 出域拒绝（规格 013 AC4）', () => {
     const r = await post({ model: 'cloud-a', messages: [{ role: 'user', content: '病历号 SYN12345678' }] });
     expect(r.status).toBe(403);
     const body = await r.text();
-    expect(JSON.parse(body)).toEqual({ error: { type: 'permission_error', code: 'egress_denied', message: '请求包含真实标识，已拒绝出域', rules: ['synth-mrn'] } });
+    expect(JSON.parse(body)).toEqual({ error: { type: 'permission_error', code: 'egress_denied', message: '出域网关拒绝：内容含疑似真实标识（租户自定义标识）', rules: ['synth-mrn'] } });
     expect(body).not.toContain('SYN12345678');
     expect(seen.length).toBe(before);
     expect(usage.at(-1)).toMatchObject({ model: 'cloud-a', outcome: 'denied' });
