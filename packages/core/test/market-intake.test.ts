@@ -324,16 +324,17 @@ describe('规格 050 入库：插件行加载的包与内核作用域的包', ()
 });
 
 const svg = (inner: string) => ({ type: 'svg' as const, base64: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`).toString('base64') });
+async function scan(display: IntakeReport['display']) {
+  const { MarketIntakeWorker } = await import('../src/index.ts');
+  const archive = Buffer.alloc(124, 7);
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  const rep = report({ archiveSha256: sha256, root: { name: '@local/x', version: '1.0.0' }, packages: [pkg({ name: '@local/x', version: '1.0.0', integrity: `sha512-${createHash('sha512').update(archive.subarray(0, 100)).digest('base64')}` }, { offset: 0, length: 100 })], display });
+  const host = { hosts: () => [{ hostId: 'h1', kernelVersion: 'k1' }], scan: async () => rep, done: async () => undefined };
+  const worker = new MarketIntakeWorker({ repo: {} as never, host: host as never, audit: { record: () => undefined }, clock: { now: () => new Date() }, formats: [], pathHmacKey: Buffer.alloc(32, 1), kernels: [] });
+  return worker.scanDraft(archive, sha256).then(() => 'ok', (e: { code?: string }) => e.code);
+}
 describe('草稿入库报告复核失败给出可读的原因码（自测 2026-11-29）', () => {
-  async function scan(display: IntakeReport['display']) {
-    const { MarketIntakeWorker } = await import('../src/index.ts');
-    const archive = Buffer.alloc(124, 7);
-    const sha256 = createHash('sha256').update(archive).digest('hex');
-    const rep = report({ archiveSha256: sha256, root: { name: '@local/x', version: '1.0.0' }, packages: [pkg({ name: '@local/x', version: '1.0.0', integrity: `sha512-${createHash('sha512').update(archive.subarray(0, 100)).digest('base64')}` }, { offset: 0, length: 100 })], display });
-    const host = { hosts: () => [{ hostId: 'h1', kernelVersion: 'k1' }], scan: async () => rep, done: async () => undefined };
-    const worker = new MarketIntakeWorker({ repo: {} as never, host: host as never, audit: { record: () => undefined }, clock: { now: () => new Date() }, formats: [], pathHmacKey: Buffer.alloc(32, 1), kernels: [] });
-    return worker.scanDraft(archive, sha256).then(() => 'ok', (e: { code?: string }) => e.code);
-  }
+
   it('图标文字含疑似标识：icon-sensitive；路径坐标不误判；README 含标识：readme-sensitive', async () => {
     expect(await scan({ readme: null, icon: svg('<title>13800138000</title>') })).toBe('icon-sensitive');
     expect(await scan({ readme: null, icon: svg('<path d="M14 42 A18 18 0 0 1 50 42"/>') })).toBe('ok');
