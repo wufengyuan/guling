@@ -38,6 +38,10 @@ describe('规格 043 AC3 创作组合的能力门', () => {
       expect(a.authoringInstructions, version).toContain('additionalProperties');
       expect(a.authoringInstructions, version).toContain('list_plugins');
       expect(a.authoringInstructions, version).toContain("name: 'sidebar.right.pane.tab', key:");
+      // SidebarRightTabDefinition: `title` is a function and `guide` an array of entries (self-test 2026-11-29: an agent
+      // passed strings, so the tab had no guide entry and no "开始" tile).
+      expect(a.authoringInstructions, version).toContain("title: () =>");
+      expect(a.authoringInstructions, version).toContain("guide: [{ id:");
     }
     // A dialect claiming the capability without the section (or the reverse) is refused at construction.
     expect(() => new DshAdapter({ version: '0.2.2-rc.2', binPath: '/x', probeDialect: rc2.id })).not.toThrow();
