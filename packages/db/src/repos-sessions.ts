@@ -1,5 +1,5 @@
 // PostgreSQL implementations of the runtime/session ports (spec 003). RLS applies to every tenant-scoped call.
-import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ApprovalSweepSource, EventStore, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, NewApproval, PluginDraftBinding, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
+import type { ApprovalRecord, ApprovalStatus, ApprovalStore, ApprovalSweepSource, EventStore, InstanceClass, InstanceRecord, InstanceStatus, InstanceStore, InstructionScope, InstructionStore, NewApproval, PluginDraftBinding, SessionRecord, SessionStatus, SessionStore, SessionSweepSource, StoredEvent } from '@guling/core';
 import { COLUMNS, resultTooLarge, rowKeys } from '@guling/core';
 import type { ColumnCrypto } from './envelope.ts';
 import type { Database } from './pool.ts';
@@ -17,8 +17,9 @@ interface InstanceRow {
   active_sessions: number;
   restarts: number;
   trial: boolean;
+  instance_class: InstanceClass;
 }
-const toInstance = (r: InstanceRow): InstanceRecord => ({ id: r.id, tenantId: r.tenant_id, routeKey: r.route_key, kernelVersion: r.kernel_version, dialect: r.dialect, host: r.host, status: r.status, activeSessions: r.active_sessions, restarts: r.restarts, trial: r.trial });
+const toInstance = (r: InstanceRow): InstanceRecord => ({ id: r.id, tenantId: r.tenant_id, routeKey: r.route_key, kernelVersion: r.kernel_version, dialect: r.dialect, host: r.host, status: r.status, activeSessions: r.active_sessions, restarts: r.restarts, trial: r.trial, instanceClass: r.instance_class });
 
 export class PgInstanceStore implements InstanceStore {
   private readonly db: Database;

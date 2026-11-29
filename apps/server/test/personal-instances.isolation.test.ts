@@ -113,6 +113,9 @@ describe('REQ-SES-010 个人实例（规格 039，server 与真实数据库）',
     const personalA = listA.instances.filter((i: { instanceClass: string }) => i.instanceClass === 'personal');
     expect(personalA.length).toBeGreaterThanOrEqual(3);
     expect(listA.personalQuota).toMatchObject({ running: personalA.length, tenantMax: 8, memberMax: 3 });
+    // A personal instance is listed once (with its member), never again as a shared row.
+    const ids = listA.instances.map((i: { id: string }) => i.id);
+    expect(new Set(ids).size).toBe(ids.length);
     const listB = (await app.inject({ method: 'GET', url: '/api/admin/instances', headers: { cookie: cookies.adminB } })).json();
     expect(listB.instances.map((i: { id: string }) => i.id)).not.toContain(personalA[0].id);
     expect((await app.inject({ method: 'POST', url: `/api/admin/instances/${personalA[0].id}/stop`, headers: { cookie: cookies.adminB } })).statusCode).toBe(404);

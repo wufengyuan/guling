@@ -11,7 +11,7 @@ type Settings = { tenantMax: number | null; memberMax: number; idleMinutes: numb
 
 const sharedDto = (i: InstanceRecord) => ({
   id: i.id, kernelVersion: i.kernelVersion, dialect: i.dialect, status: i.status, activeSessions: i.activeSessions, trial: i.trial === true,
-  instanceClass: (i.instanceClass ?? (i.trial === true ? 'trial' : 'space')) as 'space' | 'trial' | 'personal',
+  instanceClass: (i.instanceClass ?? (i.trial === true ? 'trial' : 'space')) as 'space' | 'trial' | 'executor',
   memberId: null, spaceId: null, purpose: null, compositionHash: null, pendingComposition: false, domainOnly: false, memoryBytes: null, dataUsedBytes: null, hostId: null, dataRetained: false, startedAt: null,
 });
 
@@ -57,7 +57,8 @@ export function personalHandlers(deps: ServerDeps): Record<string, Handler> {
     listInstances: async (req) => {
       const { principal } = requireCtx(req);
       authorize(principal, 'instance.list');
-      const shared = (await deps.runtime.pool.list(principal.tenantId)).filter((i) => i.instanceClass !== 'personal').map(sharedDto);
+      // Personal and authoring instances are listed once, from the personal store below (with their member and space).
+      const shared = (await deps.runtime.pool.list(principal.tenantId)).filter((i) => i.instanceClass !== 'personal' && i.instanceClass !== 'authoring').map(sharedDto);
       const rows = await personalRows(principal.tenantId);
       const settings = deps.runtime.personal === undefined ? undefined : await deps.runtime.personal.store.settings(principal.tenantId);
       const defaults = deps.runtime.personal?.defaults ?? { tenantMax: 8 };
