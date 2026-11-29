@@ -86,18 +86,52 @@ export function derivedName(name: string, memberId: string): string {
   return `${base.slice(0, 214 - tag.length)}${tag}`;
 }
 
+/**
+ * The draft's own bundle patch files: `dsh.bundle.patch` of the (original) manifest — a string or a list — as
+ * package-relative YAML paths (`./` dropped; anything absolute, upward or not YAML is ignored).
+ */
+export function bundlePatchPaths(manifest: Record<string, unknown>): string[] {
+  const dsh = manifest.dsh;
+  const bundle = dsh !== null && typeof dsh === 'object' ? (dsh as Record<string, unknown>).bundle : undefined;
+  const raw = bundle !== null && typeof bundle === 'object' ? (bundle as Record<string, unknown>).patch : undefined;
+  const list = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  return list
+    .map((p) => p.replace(/^(?:\.\/)+/, ''))
+    .filter((p) => p !== '' && !p.startsWith('/') && !p.split('/').some((s) => s === '' || s === '.' || s === '..') && /\.ya?ml$/i.test(p));
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+/**
+ * Fork fix (2026-11-29): a derived draft has a package name of its own, but its bundle patch still inserts rows that load
+ * the ORIGINAL package (`name: <old>` or `name: <old>/<subpath>`). Such a row would load a package that is not part of the
+ * draft (spec 050 step 9: restricted → `kernel-package-row`), or the original's code where that happens to be installed.
+ * Only block-style `name:` lines whose whole value is the old name (optionally quoted, optionally with a subpath and a
+ * trailing comment) are pointed at the new name; nothing else in the file changes. Returns the text and the count.
+ */
+export function renamePatchRows(text: string, from: string, to: string): { text: string; renamed: number } {
+  let renamed = 0;
+  const re = new RegExp(`^([ \\t]*(?:-[ \\t]+)?name[ \\t]*:[ \\t]*)(["']?)${escapeRe(from)}((?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*)\\2([ \\t]*(?:#[^\\r\\n]*)?\\r?)$`, 'gm');
+  const out = text.replace(re, (_m, head: string, q: string, sub: string, tail: string) => {
+    renamed++;
+    return `${head}${q}${to}${sub}${q}${tail}`;
+  });
+  return { text: out, renamed };
+}
+
 const dirOf = (name: string, version: string) => `${name.replace(/^@/, '').replace(/\//g, '-')}-${version}`.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 120);
 
 const MAX_FILES = 300;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
-export function forkContextMessage(r: { basedOn: ForkBasis; mode: ForkMode; path: string; absolute: string; name: string; version: string; skipped: string[] }): string {
+export function forkContextMessage(r: { basedOn: ForkBasis; mode: ForkMode; path: string; absolute: string; name: string; version: string; skipped: string[]; patchRenamed?: number }): string {
   const b = r.basedOn;
   const lines = [
     `[古灵] 本创作会话基于已安装的插件「${b.title}」（${b.packageName}@${b.version}，${b.source === 'platform' ? '平台市场' : '本单位市场'}）。`,
     `它的文件已作为草稿放在工作区目录 ${r.path}（绝对路径 ${r.absolute}）。请只修改这个目录中的文件，不要另建目录或从头重写。`,
     `草稿的 package.json 已改为 name=${r.name}、version=${r.version}${r.mode === 'derived' ? '（你不是原插件的作者，提交后会成为新条目「基于 ' + b.title + ' 修改」，请保留这个包名）' : '（提交后作为原条目的新版本）'}，不要再改 name 与 version。`,
+    ...((r.patchRenamed ?? 0) > 0 ? [`插件补丁文件中原本加载 ${b.packageName} 的行已改为加载 ${r.name}（草稿自己的代码），不要改回原包名。`] : []),
     ...(r.skipped.length > 0 ? [`以下文件没有放入草稿（数据文件、敏感命中或超过 1 MiB）：${r.skipped.slice(0, 20).join('、')}。`] : []),
     `改完后用插件管理工具安装这个目录（安装本地插件目录的操作），古灵会自动打包、扫描并在创作实例中试用，右侧面板会出现它的磁贴。用户确认后在"草稿"面板提交到市场。`,
     `现在请简短确认已就绪（列出主要文件），并询问用户想做什么修改；用户没有提出修改前不要改动文件。`,
@@ -183,22 +217,33 @@ export class PluginForkService {
     const archive = await this.ports.archive(p.tenantId, personalInstance, sha256);
     if (archive === null) throw notInstalled();
     const files: { path: string; base64: string }[] = [];
-    for (const f of take) {
+    // package.json first: its `dsh.bundle.patch` names the patch files whose rows must follow a renamed package.
+    const ordered = take.toSorted((a, b) => Number(b.path === 'package.json') - Number(a.path === 'package.json'));
+    let patches = new Set<string>();
+    let renamedRows = 0;
+    for (const f of ordered) {
       const data = await this.ports.readFile(archive, { name: c.packageName, version: c.version }, f.path);
       // The stored file list is the reference: a different content is never written.
       if (sha256Hex(data) !== f.sha256) throw new DomainError('integrity', '插件文件校验失败');
       let out = data;
       if (f.path === 'package.json') {
         const m = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        if (r.name !== c.packageName) patches = new Set(bundlePatchPaths(m));
         m.name = r.name;
         m.version = r.version;
         out = Buffer.from(`${JSON.stringify(m, null, 2)}\n`);
       } else if (this.ports.sensitive(data.toString('utf8'))) {
         skipped.push(f.path);
         continue;
+      } else if (patches.has(f.path)) {
+        // The draft's own copy: its rows load the draft's (renamed) package, never the original.
+        const renamed = renamePatchRows(data.toString('utf8'), c.packageName, r.name);
+        renamedRows += renamed.renamed;
+        out = Buffer.from(renamed.text);
       }
       files.push({ path: f.path, base64: out.toString('base64') });
     }
+    if (renamedRows > 0) this.log({ level: 'info', event: 'authoring.fork-patch-renamed', tenantId: p.tenantId, sessionId: created.sessionId, rows: renamedRows });
     try {
       await this.ports.seed(p.tenantId, created.instanceId, r.path, files);
     } catch {
@@ -208,6 +253,6 @@ export class PluginForkService {
     }
     const absolute = `${created.workingDirectory.replace(/\/+$/, '')}/${r.path}`;
     await this.ports.appendEvent(p.tenantId, created.sessionId, 'authoring.forked', { state: 'ready', path: r.path, name: r.name, version: r.version, mode: r.mode, basedOn: r.basedOn, files: files.length, skipped: skipped.length }).catch(() => undefined);
-    await this.ports.deliver(p.tenantId, created.sessionId, forkContextMessage({ basedOn: r.basedOn, mode: r.mode, path: r.path, absolute, name: r.name, version: r.version, skipped }));
+    await this.ports.deliver(p.tenantId, created.sessionId, forkContextMessage({ basedOn: r.basedOn, mode: r.mode, path: r.path, absolute, name: r.name, version: r.version, skipped, patchRenamed: renamedRows }));
   }
 }

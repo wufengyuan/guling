@@ -141,6 +141,19 @@ describe('REQ-KER-011 插件行可加载的包（规格 050 AC3）', () => {
     }
   });
 
+  it('REQ-KER-011 「修改此插件」派生草稿：补丁行仍加载原包名时受限（kernel-package-row 复现），改为草稿自己的包名后不受限', () => {
+    // Shaped like a published DSH plugin's `cordis.patch.yml` insert, after the fork renamed the package to `-mod-<hex>`.
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- local to this test
+    const plugin = (pkg: string) => ['# == synthetic-pipeline-mod-9f01ae', '- id: synthetic-pipeline', `  name: ${pkg}`, '  config:', '    stageDelayMs: 600', ''].join('\n');
+    const own = new Set(['synthetic-pipeline-mod-9f01ae']);
+    for (const [version, file] of [['0.2.2-rc.1', 'dump-personal-rc1.txt'], ['0.2.2-rc.2', 'dump-personal-rc2.txt']] as const) {
+      const prep = new DshAdapter({ version }).profilePreparation!;
+      const text = (pkg: string) => `${sample(file).trimEnd()}\n${plugin(pkg)}`;
+      expect(prep.restrictedPluginRows!(text('synthetic-pipeline'), 'personal', own), version).toEqual(['synthetic-pipeline']);
+      expect(prep.restrictedPluginRows!(text('synthetic-pipeline-mod-9f01ae'), 'personal', own), version).toEqual([]);
+    }
+  });
+
   it('REQ-KER-011 不含插件的个人组合（真实样本）没有受限行', () => {
     for (const [version, file] of [['0.2.2-rc.1', 'dump-personal-rc1.txt'], ['0.2.2-rc.2', 'dump-personal-rc2.txt']] as const) {
       const prep = new DshAdapter({ version }).profilePreparation!;

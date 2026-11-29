@@ -3,13 +3,15 @@
 // of its own when the caller is not the entry's author. Synthetic data only.
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { bumpVersion, derivedName, DomainError, forkContextMessage, packRefuses, PluginForkService, type AuditEvent, type CatalogVersion, type PluginForkPorts, type Principal } from '../src/index.ts';
+import { bumpVersion, bundlePatchPaths, derivedName, renamePatchRows, DomainError, forkContextMessage, packRefuses, PluginForkService, type AuditEvent, type CatalogVersion, type PluginForkPorts, type Principal } from '../src/index.ts';
 
 const P = { tenantId: 't1', memberId: 'm1' } as Principal;
 const SHA = 'c'.repeat(64);
 const sha = (b: string) => createHash('sha256').update(b).digest('hex');
 const FILES: Record<string, string> = {
-  'package.json': JSON.stringify({ name: 'dsh-medical-pipeline', version: '0.1.3', dsh: { client: { platform: 'web' } } }),
+  'package.json': JSON.stringify({ name: 'dsh-medical-pipeline', version: '0.1.3', dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } } }),
+  // Shaped like the published 0.1.3 bundle patch (synthetic copy).
+  'cordis.patch.yml': '- insert:\n    - id: medical-pipeline\n      name: dsh-medical-pipeline\n      config:\n        # Delay before each stage.\n        stageDelayMs: 600\n',
   'client.js': "console.log('panel')",
   'backend/pipeline.py': 'print(1)',
   'samples/records.csv': 'a,b\n1,2\n',
@@ -71,9 +73,13 @@ describe('规格 053 修改此插件', () => {
     expect(r.audits[0]!.after).toMatchObject({ mode: 'derived', versionId: 'v-1', archiveSha256: SHA, skipped: 1 });
     expect(r.seeds).toHaveLength(1);
     expect(r.seeds[0]!.target).toBe(`${out.name}-0.1.4`);
-    expect(r.seeds[0]!.files.map((f) => f.path).toSorted()).toEqual(['backend/pipeline.py', 'client.js', 'package.json']);
+    expect(r.seeds[0]!.files.map((f) => f.path).toSorted()).toEqual(['backend/pipeline.py', 'client.js', 'cordis.patch.yml', 'package.json']);
     const pkg = JSON.parse(Buffer.from(r.seeds[0]!.files.find((f) => f.path === 'package.json')!.base64, 'base64').toString()) as { name: string; version: string; dsh: unknown };
     expect(pkg).toMatchObject({ name: out.name, version: '0.1.4', dsh: { client: { platform: 'web' } } });
+    // The draft's bundle patch loads the draft's own (renamed) package, never the original (kernel-package-row otherwise).
+    const patch = Buffer.from(r.seeds[0]!.files.find((f) => f.path === 'cordis.patch.yml')!.base64, 'base64').toString();
+    expect(patch).toBe(FILES['cordis.patch.yml']!.replace('name: dsh-medical-pipeline', `name: ${out.name}`));
+    expect(r.delivered[0]).toContain(`已改为加载 ${out.name}`);
     expect(r.events.map((e) => e.payload.state)).toEqual(['seeding', 'ready']);
     expect(r.delivered).toHaveLength(1);
     expect(r.delivered[0]).toContain('医疗数据治理流水线');
@@ -87,6 +93,9 @@ describe('规格 053 修改此插件', () => {
     const out = await r.svc.fork(P, { sessionId: 's-personal', packageName: 'dsh-medical-pipeline' });
     await settle(r.svc);
     expect(out).toMatchObject({ mode: 'new-version', name: 'dsh-medical-pipeline', version: '0.1.4' });
+    // Same name: the patch is copied unchanged.
+    expect(Buffer.from(r.seeds[0]!.files.find((f) => f.path === 'cordis.patch.yml')!.base64, 'base64').toString()).toBe(FILES['cordis.patch.yml']);
+    expect(r.delivered[0]).not.toContain('已改为加载');
     // Another member's (or an uploaded, author-less) tenant entry: derived.
     const other = rig({ catalog: cv({ source: 'tenant' }), author: null });
     expect((await other.svc.fork(P, { sessionId: 's-personal', packageName: 'dsh-medical-pipeline' })).mode).toBe('derived');
@@ -131,6 +140,46 @@ describe('规格 053 修改此插件', () => {
     await settle(r.svc);
     expect(r.seeds[0]!.target).toMatch(new RegExp(`^${out.name}-0\\.1\\.4-[0-9a-f]{4}$`));
     expect(r.events.at(-1)!.payload).toMatchObject({ state: 'ready', path: r.seeds[0]!.target });
+  });
+
+  it('renamePatchRows: only whole `name:` values equal to the old package (quoted, subpath, comment) are renamed', () => {
+    const text = [
+      '- insert:',
+      '    - id: a',
+      '      name: p',
+      "    - id: b",
+      "      name: 'p/client'  # the client half",
+      '    - name: "p"',
+      '      config:',
+      '        name: p-other',
+      '        title: p',
+      '    - id: c',
+      '      name: other/p',
+      '      name2: p',
+      '',
+    ].join('\n');
+    const r = renamePatchRows(text, 'p', 'p-mod-abc123');
+    expect(r.renamed).toBe(3);
+    expect(r.text.split('\n')).toEqual([
+      '- insert:',
+      '    - id: a',
+      '      name: p-mod-abc123',
+      "    - id: b",
+      "      name: 'p-mod-abc123/client'  # the client half",
+      '    - name: "p-mod-abc123"',
+      '      config:',
+      '        name: p-other',
+      '        title: p',
+      '    - id: c',
+      '      name: other/p',
+      '      name2: p',
+      '',
+    ]);
+    expect(renamePatchRows('name: @s/p\r\n', '@s/p', '@s/p-mod-1').text).toBe('name: @s/p-mod-1\r\n');
+    expect(renamePatchRows('name: p.x\n', 'p', 'q').renamed).toBe(0);
+    expect(bundlePatchPaths({ dsh: { bundle: { patch: './cordis.patch.yml' } } })).toEqual(['cordis.patch.yml']);
+    expect(bundlePatchPaths({ dsh: { bundle: { patch: ['a.yml', '../x.yml', '/abs.yml', 'index.js', 'sub/b.yaml'] } } })).toEqual(['a.yml', 'sub/b.yaml']);
+    expect(bundlePatchPaths({})).toEqual([]);
   });
 
   it('helpers', () => {

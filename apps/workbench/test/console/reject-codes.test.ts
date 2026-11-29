@@ -5,7 +5,7 @@ import { codeText, REJECT_TEXT } from '../../src/console/codes.ts';
 
 describe('规格 050 拒绝码说明', () => {
   it('REQ-PLG-004 控制台与创作页对 kernel-package-row 给出中文说明', () => {
-    expect(codeText(REJECT_TEXT, 'kernel-package-row')).toBe('插件行加载了不允许的内核包');
-    expect(draftText('kernel-package-row')).toBe('插件行加载了不允许的内核包');
+    expect(codeText(REJECT_TEXT, 'kernel-package-row')).toBe('插件行加载了不允许的包（内核包，或不属于本插件的包）');
+    expect(draftText('kernel-package-row')).toBe('插件行加载了不允许的包（内核包，或不属于本插件的包）');
   });
 });

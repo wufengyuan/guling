@@ -76,7 +76,9 @@ export const DRAFT_CODES: Record<string, string> = {
   'pack-manifest-invalid': 'package.json 无效',
   'pack-interrupted': '打包被中断，请重新试用',
   'pack-timeout': '打包超时',
-  'pack-failed': '打包失败',
+  'pack-failed': '打包失败（打包服务暂不可用或插件目录无法读取），请稍后重试',
+  'pack-dir-missing': '草稿目录不存在（可能在实例重建时被移走）',
+  'pack-instance-unavailable': '创作实例没有在运行（可能在重新部署后重建），请在创作会话中继续对话或新开创作会话后再试',
   'pack-untraceable': '依赖无法追溯到内部包源',
   'sensitive-root': '插件中发现疑似敏感信息',
   'icon-sensitive': '图标的文字或属性值像手机号、身份证号等标识',
@@ -93,6 +95,6 @@ export const DRAFT_CODES: Record<string, string> = {
   'version-exists': '该版本已提交过',
   'text-sensitive': '条目文本含敏感信息',
   // Spec 050: a draft (or a dependency) carries a package of the kernel's own scope, or its rows load one.
-  'kernel-package-row': '插件行加载了不允许的内核包',
+  'kernel-package-row': '插件行加载了不允许的包（内核包，或不属于本插件的包）',
 };
 export const codeText = (c: string) => DRAFT_CODES[c] ?? c;

@@ -10,7 +10,7 @@ export const REJECT_TEXT: Record<string, string> = {
   'intake-timeout': '入库检查超时（可重试）', 'intake-crash': '入库检查失败（可重试）', 'reference-failed': '参考准备失败（可重试）', 'intake-unavailable': '入库服务不可用（可重试）',
   'row-collides-base': '插件行与内核基础行冲突', 'readme-too-large': '说明文件过大', 'too-many-findings': '敏感命中过多',
   // Spec 050: plugin rows may load only the kernel packages the kernel version allows (or the plugin's own code).
-  'kernel-package-row': '插件行加载了不允许的内核包',
+  'kernel-package-row': '插件行加载了不允许的包（内核包，或不属于本插件的包）',
 };
 export const ORIGIN_TEXT: Record<string, string> = { upload: '上传', authoring: '对话创作', import: '平台导入', promotion: '晋升' };
 export const INSTALL_STATE_TEXT: Record<string, string> = {
