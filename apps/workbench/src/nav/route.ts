@@ -6,7 +6,12 @@ export type Route =
   | { view: 'plugin'; source: 'platform' | 'tenant'; entryId: string }
   | { view: 'settings' }
   | { view: 'console'; page?: string }
-  | { view: 'factory' };
+  | { view: 'factory' }
+  // Spec 057: the hospital navigation's own pages (placeholders until their plugins and specs land).
+  | { view: 'hospital'; page: HospitalPage };
+
+export const HOSPITAL_PAGES = ['patients', 'bookmarks', 'library', 'history', 'agents', 'mdt', 'cockpit'] as const;
+export type HospitalPage = (typeof HOSPITAL_PAGES)[number];
 
 const ID = /^[0-9a-f-]{36}$/;
 
@@ -20,6 +25,8 @@ export function parseRoute(hash: string): Route {
   if (h === '/settings') return { view: 'settings' };
   // Spec 042 2026-11-23: "自动化任务" (coming soon) and a session's shareable link (opens only for its own member).
   if (h === '/automation') return { view: 'automation' };
+  const hp = /^\/h\/([a-z]+)$/.exec(h);
+  if (hp && (HOSPITAL_PAGES as readonly string[]).includes(hp[1]!)) return { view: 'hospital', page: hp[1] as HospitalPage };
   const s = /^\/s\/([^/]+)$/.exec(h);
   if (s && ID.test(s[1]!)) return { view: 'chat', session: s[1]! };
   if (h === '/plugins' || h === '/plugins/installed') return { view: 'plugins', tab: 'installed' };
@@ -45,5 +52,7 @@ export function formatRoute(r: Route): string {
       return `#/console${r.page ? `/${r.page}` : ''}`;
     case 'factory':
       return '#/factory';
+    case 'hospital':
+      return `#/h/${r.page}`;
   }
 }

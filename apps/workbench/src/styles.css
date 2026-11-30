@@ -239,3 +239,47 @@ body { background: var(--paper); color: var(--ink); }
 /* Spec 053: a trial plugin on its way (准备中 / 更新中) or failed. */
 .gl-tile.is-pending { cursor: default; opacity: 0.85; border-style: dashed; }
 .gl-tile.is-pending.is-failed { opacity: 1; border-color: var(--cinnabar); }
+
+/* ── Spec 057 P0 part 2: the hospital shell (top bar, palette, the hospital navigation's pages) and 长者模式 ── */
+.gl-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.gl-shell > .gl-app { flex: 1; height: auto; min-height: 0; }
+.gl-topbar { flex: none; display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--rule); background: #fff; }
+.gl-topbar-campus { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font-size: 14px; font-weight: 600; cursor: pointer; }
+.gl-topbar-campus:hover { background: var(--side); }
+.gl-topbar-campus svg { color: var(--muted); }
+.gl-topbar-search { display: inline-flex; align-items: center; gap: 8px; width: min(420px, 40vw); height: 32px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); color: var(--muted); font-size: 13px; cursor: pointer; text-align: left; }
+.gl-topbar-search:hover { border-color: #cfd6e4; }
+.gl-topbar-search span { flex: 1; }
+.gl-topbar-search kbd { font-family: inherit; font-size: 11px; border: 1px solid var(--rule); border-radius: 4px; padding: 0 4px; background: #fff; }
+.gl-topbar-id { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); white-space: nowrap; }
+.gl-topbar-name { font-weight: 600; }
+.gl-topbar-sub { color: var(--ink-soft); }
+.gl-topbar-sub::before { content: '·'; margin-right: 8px; color: var(--muted); }
+.gl-palette-note { margin: 0 12px; padding: 6px 10px; border-radius: 6px; background: var(--side); color: var(--ink-soft); font-size: 12px; }
+.gl-palette-list { max-height: 50vh; overflow: auto; padding: 6px 6px 10px; }
+.gl-palette-group { padding: 8px 10px 4px; color: var(--muted); font-size: 12px; }
+.gl-palette-item { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); font-size: 14px; cursor: pointer; text-align: left; }
+.gl-palette-item svg { color: var(--muted); flex: none; }
+.gl-palette-item.is-active { background: var(--accent-soft); }
+.gl-palette-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-h-page { padding: 8px 28px 28px; max-width: 880px; }
+.gl-h-title { font-size: 18px; font-weight: 600; margin: 4px 0 16px; color: var(--ink); }
+.gl-h-card-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15px; }
+.gl-h-card-title svg { color: var(--accent); }
+.gl-h-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.gl-h-history { margin-bottom: 12px; }
+.gl-h-history-space { font-size: 13px; color: var(--muted); margin: 0 0 4px 8px; }
+
+/* 长者模式 (H-03): one step larger type, darker secondary text and firmer borders; red still only for what is urgent. */
+html.gl-elder { --ink: #111418; --ink-soft: #1f2328; --muted: #3d4451; --rule: #c9ced8; }
+html.gl-elder body { font-size: 17px; }
+html.gl-elder .gl-meta { font-size: 15px; }
+html.gl-elder .gl-chip { font-size: 14px; height: 26px; }
+html.gl-elder .gl-nav, html.gl-elder .gl-folder, html.gl-elder .gl-user, html.gl-elder .gl-palette-item { font-size: 17px; height: 42px; }
+html.gl-elder .gl-new { font-size: 17px; height: 46px; }
+html.gl-elder .gl-head-title { font-size: 18px; }
+html.gl-elder .gl-head-tab, html.gl-elder .gl-right-tab { font-size: 16px; }
+html.gl-elder .gl-topbar { height: 56px; }
+html.gl-elder .gl-topbar-campus, html.gl-elder .gl-topbar-id { font-size: 17px; }
+html.gl-elder .gl-topbar-search { font-size: 15px; height: 38px; }
+html.gl-elder .gl-mono { font-size: 14px; }

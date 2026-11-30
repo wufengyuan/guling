@@ -4,7 +4,7 @@
 // read-only and derived from fields a member can read (docs review M3): local tools from the instance's capability
 // policy, member installs from `me/plugins.installScopes`.
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Collapse, Descriptions, Empty, Popconfirm, Space, Tag, message } from 'antd';
+import { Alert, Button, Collapse, Descriptions, Empty, Popconfirm, Space, Switch, Tag, message } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { ApiError, type Me } from '../api/client.ts';
 import { market, type Instance } from '../api/market.ts';
@@ -16,6 +16,7 @@ import { ModelProviders } from './ModelProviders.tsx';
 import { BuiltinPlugins } from './BuiltinPlugins.tsx';
 import { AgentPresets } from './AgentPresets.tsx';
 import { MyMemory } from './MyMemory.tsx';
+import { useElderMode } from '../shell/elderMode.ts';
 
 const S = zh.wb.settings;
 type Section = 'account' | 'general' | 'models' | 'builtin' | 'presets' | 'memory';
@@ -32,7 +33,21 @@ export function instanceStatusText(i: Pick<Instance, 'status' | 'pendingComposit
 
 const onOff = (v: boolean | undefined) => (v === undefined ? '—' : v ? S.on : S.off);
 
-function General({ spaceId }: { spaceId: string }) {
+/** Spec 057 (H-03): 长者模式 — larger type and higher contrast, kept per member in this browser. */
+function ElderSwitch({ memberId }: { memberId: string }) {
+  const [on, set] = useElderMode(memberId);
+  return (
+    <div className="gl-card" style={{ display: 'flex', alignItems: 'center', gap: 12 }} data-testid="elder-mode">
+      <div style={{ flex: 1 }}>
+        <div style={{ fontWeight: 600 }}>长者模式</div>
+        <div className="gl-meta">放大字号、加深文字与边框颜色，便于阅读。只保存在本浏览器，仅对你的账号生效。</div>
+      </div>
+      <Switch checked={on} onChange={set} aria-label="长者模式" data-testid="elder-switch" />
+    </div>
+  );
+}
+
+function General({ spaceId, memberId }: { spaceId: string; memberId: string | undefined }) {
   const qc = useQueryClient();
   const instances = useMyInstances(spaceId);
   const mine = useMyPlugins(spaceId);
@@ -51,6 +66,7 @@ function General({ spaceId }: { spaceId: string }) {
   };
   return (
     <div>
+      {memberId === undefined ? null : <ElderSwitch memberId={memberId} />}
       <div className="gl-card">
         <Descriptions size="small" column={1} data-testid="space-switches">
           <Descriptions.Item label={S.localTools}>{onOff(localTools)}</Descriptions.Item>
@@ -150,7 +166,7 @@ export function SettingsPage({ spaceId, me, initial = 'general', onAuthoring, on
       </div>
       <div className="gl-settings-body">
         {section === 'account' ? <Account me={me} /> : null}
-        {section === 'general' ? <General spaceId={spaceId} /> : null}
+        {section === 'general' ? <General spaceId={spaceId} memberId={me?.member.id} /> : null}
         {section === 'models' ? <ModelProviders spaceId={spaceId} /> : null}
         {section === 'builtin' ? <BuiltinPlugins spaceId={spaceId} /> : null}
         {section === 'memory' ? <MyMemory spaceId={spaceId} {...(me ? { me } : {})} /> : null}

@@ -37,6 +37,11 @@ export interface SidebarProps {
   onSpace(id: string): void;
   onSession(id: string): void;
   onCloseSession(id: string): void;
+  /** Spec 057: the 「医院版导航」 items, shown instead of the DSH-style items above the spaces section. */
+  hospitalNav?: ReactNode;
+  /** Spec 057: an item under the spaces section (任务历史) and the section's label (空间). */
+  afterSpaces?: ReactNode;
+  spacesLabel?: string;
 }
 
 function NavItem({ icon, label, active, onClick, testId, extra }: { icon: ReactNode; label: string; active?: boolean; onClick(): void; testId?: string; extra?: ReactNode }) {
@@ -103,6 +108,7 @@ export function Sidebar(p: SidebarProps) {
           <IconSidebar size={18} />
         </button>
       </div>
+      {p.hospitalNav ?? (<>
       <button type="button" className="gl-new" onClick={p.onNewSession} data-testid="nav-new-session">
         <IconPlusCircle size={16} /> {S.newSession}
         <kbd>{S.newSessionKey}</kbd>
@@ -118,8 +124,9 @@ export function Sidebar(p: SidebarProps) {
           <NavItem icon={<IconApps />} label={S.more} onClick={() => undefined} testId="nav-more" />
         </span>
       </Dropdown>
+      </>)}
       <div className="gl-side-section">
-        <span>{S.workspaces}</span>
+        <span>{p.spacesLabel ?? S.workspaces}</span>
         <button type="button" className={`gl-icon-btn${search !== undefined ? ' is-on' : ''}`} aria-label={S.searchSessions} title={S.searchSessions} onClick={() => setSearch((v) => (v === undefined ? '' : undefined))}>
           <IconSearch size={15} />
         </button>
@@ -146,6 +153,7 @@ export function Sidebar(p: SidebarProps) {
           );
         })}
       </div>
+      {p.afterSpaces}
       <div className="gl-side-bottom">
         <Dropdown
           trigger={['click']}

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Dropdown, Empty, Modal, Tabs, Tag, Tooltip, message } from 'antd';
+import { Badge, Button, ConfigProvider, Dropdown, Empty, Modal, Tabs, Tag, Tooltip, message } from 'antd';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { market, type MyPlugin, type SessionSkill } from '../api/market.ts';
 import { ApprovalCard } from '../components/ApprovalList.tsx';
@@ -42,6 +42,11 @@ import { PluginTab, RightPanel, StartPage, type PanelTab, type PendingTile } fro
 import { usePluginApps } from '../plugin-apps/usePluginApps.tsx';
 import { appHostOf, canHostApps, decideOpen } from '../plugin-apps/open-plugin.ts';
 import { Sidebar } from '../shell/Sidebar.tsx';
+import { CommandPalette } from '../shell/CommandPalette.tsx';
+import { useElderClass, useElderMode } from '../shell/elderMode.ts';
+import { HospitalHistoryItem, HospitalNav } from '../shell/HospitalNav.tsx';
+import { HospitalPageView } from '../shell/HospitalPages.tsx';
+import { TopBar } from '../shell/TopBar.tsx';
 import { MAIN_MIN, PANEL_DEFAULT, PANEL_MIN, Splitter, usePanelWidth } from '../shell/Splitter.tsx';
 import { displayTitle } from '../text/sessionTitle.ts';
 
@@ -50,6 +55,9 @@ const DATA_EVIDENCE = gatewayEvidence((sessionId, toolCallId) => dataGateway.evi
 
 /** Stands in while no session is selected: hooks run unconditionally, nothing is rendered for it. */
 const PLACEHOLDER_SESSION = { id: '', spaceId: '', purpose: 'clinical', status: 'closed', title: null, createdAt: '', expiresAt: '', breakGlass: null, breakGlassUsed: false, presetTitle: null, presetRevision: null, trial: false } as const satisfies Session;
+
+/** Spec 057 (H-03): 长者模式 — one step larger type for every antd component (styles.css `.gl-elder` does the rest). */
+const ELDER_THEME = { token: { fontSize: 17, fontSizeSM: 15, fontSizeLG: 19, colorTextSecondary: '#3d4451', colorTextTertiary: '#4b5563' } };
 
 // Spec 007: the console is a separate bundle; ordinary members never download it.
 const ConsoleApp = lazy(() => import('../console/ConsoleApp.tsx'));
@@ -100,6 +108,22 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const [startOpen, setStartOpen] = useState(false);
   const [convTab, setConvTab] = useState<'chat' | 'trace'>('chat');
   const now = useNow(30_000);
+  // Spec 057 P0 part 2: the hospital shell (top bar + 「医院版导航」) when the tenant turned it on; DSH-style otherwise.
+  const hospital = me.tenant?.workbenchNav === 'hospital';
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [elder] = useElderMode(me.member.id);
+  useElderClass(elder);
+  useEffect(() => {
+    if (!hospital) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyK') {
+        e.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hospital]);
 
   // P1-11: refreshed every 30 s too, so sessions interrupted by a restart elsewhere do not keep showing "进行中".
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, refetchInterval: 30_000 });
@@ -194,7 +218,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   const authoringEntry = useAuthoringEntry(spaceId ?? '', openAuthoring);
   const reviewerId = me.member.tenantRoles.includes('tenant_admin') ? me.member.id : undefined;
   // Spec 042: plugin titles for tool cards, the session's skills for `/name` links, the instance for "导出工作区".
-  const mine = useMyPlugins(spaceId ?? '', spaceId !== undefined && (personal || startOpen));
+  const mine = useMyPlugins(spaceId ?? '', spaceId !== undefined && (personal || startOpen || paletteOpen));
   const titles = useMemo(() => new Map((mine.data?.plugins ?? []).map((p) => [p.packageName, p.title ?? p.packageName])), [mine.data]);
   // Spec 051: DSH plugin apps (the plugins' own browser modules, in sandboxed frames) in the right panel.
   // 2026-11-27: they run on the current session's instance when it can host them; otherwise (no session, the plugin
@@ -487,6 +511,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
   // The console keeps its own navigation: full width with a way back.
   if (view === 'console' && canManage) {
     return (
+      <ConfigProvider theme={elder ? ELDER_THEME : {}}>
       <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <div className="gl-head" style={{ paddingBottom: 8, borderBottom: '1px solid var(--rule)' }}>
           <Button size="small" onClick={() => switchView('workbench')}>
@@ -502,9 +527,16 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
           </Suspense>
         </div>
       </div>
+      </ConfigProvider>
     );
   }
 
+  const openSession = (id: string) => {
+    go({ view: 'chat' });
+    setSessionId(id);
+    setSelectedTool(undefined);
+    setConvTab('chat');
+  };
   const sidebar = (
     <Sidebar
       me={me}
@@ -529,13 +561,28 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       onRequestAccess={() => setRequesting(true)}
       onLogout={() => void logout()}
       onSpace={(id) => void switchSpace(id)}
-      onSession={(id) => {
-        go({ view: 'chat' });
-        setSessionId(id);
-        setSelectedTool(undefined);
-        setConvTab('chat');
-      }}
+      onSession={openSession}
       onCloseSession={(id) => void closeSession(id)}
+      {...(hospital
+        ? {
+            spacesLabel: '空间',
+            hospitalNav: (
+              <HospitalNav
+                active={route.view === 'hospital' ? route.page : route.view === 'automation' ? 'automation' : route.view === 'plugins' || route.view === 'plugin' ? 'plugins' : view === 'factory' ? 'factory' : undefined}
+                canFactory={canFactory}
+                canConsole={canManage}
+                onNewSession={newSession}
+                onPage={(page) => go({ view: 'hospital', page })}
+                onAutomation={() => go({ view: 'automation' })}
+                onPlugins={() => go({ view: 'plugins', tab: 'installed' })}
+                onFactory={() => switchView(view === 'factory' ? 'workbench' : 'factory')}
+                onConsole={() => switchView('console')}
+                onRequestAccess={() => setRequesting(true)}
+              />
+            ),
+            afterSpaces: <HospitalHistoryItem active={route.view === 'hospital' && route.page === 'history'} onClick={() => go({ view: 'hospital', page: 'history' })} />,
+          }
+        : {})}
     />
   );
   const panelToggle = (
@@ -594,6 +641,20 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       <div style={{ display: 'grid', placeItems: 'center', flex: 1 }}>
         <Empty description={zh.noSpace} />
       </div>
+    );
+  } else if (route.view === 'hospital') {
+    main = (
+      <HospitalPageView
+        page={route.page}
+        spaces={me.spaces}
+        sessions={sessions.data ?? []}
+        selectedSessionId={sessionId}
+        canKnowledge={access.tenantAdmin || access.ownedSpaces.length > 0}
+        onDiscover={() => go({ view: 'plugins', tab: 'discover' })}
+        onKnowledge={() => switchView('console', 'knowledge')}
+        onSession={openSession}
+        onCloseSession={(id) => void closeSession(id)}
+      />
     );
   } else if (route.view === 'automation') {
     main = (
@@ -734,21 +795,35 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
     // Spec 023 AC10 / AC17: one reveal store per session view (keyed: leaving the session drops every shown value; the
     // right-hand panel's tabs share it, so switching tabs does not).
     <RevealProvider key={sessionId ?? 'none'} sessionId={sessionId ?? ''} purpose={session?.purpose ?? ''} {...(session?.kind === undefined ? {} : { kind: session.kind })}>
+      <ConfigProvider theme={elder ? ELDER_THEME : {}}>
+      <div className={hospital ? 'gl-shell' : 'gl-shell is-plain'}>
+      {hospital ? (
+        <TopBar
+          me={me}
+          notifications={todoCount}
+          onSearch={() => setPaletteOpen(true)}
+          onNotifications={() => {
+            setRightOpen(true);
+            setTab('todos');
+          }}
+        />
+      ) : null}
       <div className="gl-app">
         {sidebar}
         <main className="gl-main">
-          {route.view === 'plugins' || route.view === 'plugin' || route.view === 'automation' || view === 'factory' ? (
+          {route.view === 'plugins' || route.view === 'plugin' || route.view === 'automation' || route.view === 'hospital' || view === 'factory' ? (
             <div className="gl-head" style={{ paddingTop: 8 }}>
               <span style={{ flex: 1 }} />
               {panelToggle}
             </div>
           ) : null}
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: route.view === 'plugins' || route.view === 'plugin' ? 'auto' : undefined }}>{main}</div>
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: route.view === 'plugins' || route.view === 'plugin' || route.view === 'hospital' ? 'auto' : undefined }}>{main}</div>
         </main>
         {splitter}
         {rightPanel}
         {/* Spec 051: the apps' hidden probe frames (start page tiles, composer decorations), mounted once here. */}
         {apps.probes}
+      </div>
       </div>
       {/* Spec 042 2026-11-23: settings is a modal over the current view (DSH). */}
       <Modal open={route.view === 'settings'} title={zh.shell.settings} footer={null} width={880} onCancel={() => go({ view: 'chat' })} destroyOnHidden>
@@ -769,6 +844,19 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         />
       ) : null}
       <SpaceGrantDialog open={requesting} onClose={() => setRequesting(false)} onChanged={refreshGrants} />
+      {hospital ? (
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          sessions={sessions.data ?? []}
+          plugins={mine.data?.plugins}
+          spaces={me.spaces}
+          onSession={openSession}
+          onPlugin={openPlugin}
+          onSpace={(id) => void switchSpace(id)}
+        />
+      ) : null}
+      </ConfigProvider>
     </RevealProvider>
   );
 }
