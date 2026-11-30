@@ -1,6 +1,7 @@
 import { authoringPrerequisitesMissing, KernelError, type AgentModeInfo, type BuiltinCatalog, type BuiltinRowInfo, type InstallTarget, type InstanceRequest, type KernelAdapter, type KernelCapabilities, type KernelDescriptor, type KernelDriver, type KernelProfile, type ProfilePreparation, type StdioChannel, type AdapterLaunchPlan, type CompositionPolicy, type ToolOrigin } from '@guling/kernel-port';
 import { compilePatches } from './compile.ts';
 import { parseMcpServers, restrictedRows, type RowPackageRule } from './dump-config.ts';
+import { configAdmissible, parseSettingsRecord, PLUGIN_SETTINGS_RECORD_PATH } from './plugin-settings.ts';
 import { DIALECTS, dialectFor } from './dialects/index.ts';
 import type { DshDialect } from './dialects/types.ts';
 import { DshAcpDriver } from './driver.ts';
@@ -89,6 +90,10 @@ export class DshAdapter implements KernelAdapter {
       restrictedPluginRows: (text, policy, ownPackages) => restrictedRows(text, rule, policy, ownPackages),
       kernelScopePackage: (name) => prep.pluginRowPackages.kernelScope.test(name),
       ...(dialect.authoring === undefined ? {} : { mandatoryDisabledRow: (id: string) => dialect.authoring!.mandatoryDisabledRowPatterns.some((p) => p.test(id)) }),
+      // Spec 051 revision 2026-11-29: the config-editor shim's record and the step-4 rule for saved configs.
+      ...(dialect.capabilities.pluginSettings === true
+        ? { pluginSettings: { recordPath: PLUGIN_SETTINGS_RECORD_PATH, parseRecord: (body: unknown) => parseSettingsRecord(body, rule.kernelScope), admissible: (config: unknown) => configAdmissible(config, rule) } }
+        : {}),
     };
   }
 
@@ -121,6 +126,8 @@ export class DshAdapter implements KernelAdapter {
     const personal = request.composition !== undefined && request.composition.policy !== 'baseline';
     if (personal && !this.capabilities.personalComposition) throw new KernelError('invalid-profile', 'personal composition unsupported');
     if (request.composition?.policy === 'authoring' && !this.capabilities.authoringComposition) throw new KernelError('invalid-profile', 'authoring composition unsupported');
+    // Spec 051 revision 2026-11-29: saved plugin settings only where the kernel version supports them (never silently dropped).
+    if ((request.composition?.pluginConfigs ?? []).length > 0 && (this.capabilities.pluginSettings !== true || !personal)) throw new KernelError('invalid-profile', 'plugin settings unsupported');
     const patches = compilePatches(this.dialect, request.profile, request.composition, this.creatorSkillsDir === undefined ? {} : { creatorSkillsDir: this.creatorSkillsDir });
     return {
       instanceId: request.instanceId,

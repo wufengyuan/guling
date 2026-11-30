@@ -68,6 +68,12 @@ export const KernelCapabilities = z.object({
    * depends on its model (`KernelDriver.acceptsImages()`); absent = false.
    */
   promptImages: z.boolean().optional(),
+  /**
+   * Spec 051 revision 2026-11-29: a plugin's settings page can save in personal / authoring instances; the instance records
+   * the saved settings for the platform and the composition takes them back (`InstanceComposition.pluginConfigs`). True only
+   * together with `personalComposition` and `ProfilePreparation.pluginSettings`; absent = false.
+   */
+  pluginSettings: z.boolean().optional(),
 });
 export type KernelCapabilities = z.infer<typeof KernelCapabilities>;
 

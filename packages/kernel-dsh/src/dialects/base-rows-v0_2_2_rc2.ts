@@ -132,7 +132,7 @@ const PERSONAL: readonly Tuple[] = [
   ["agent-default-model","@deepseek-ai/dsh-base",true],
   ["jobs","@deepseek-ai/dsh-base",true],
   ["llm-retry","@deepseek-ai/dsh-base",true],
-  ["config-editor","@deepseek-ai/dsh-base",true,"!!js !ctx.get('profileContext')"],
+  ["config-editor","@deepseek-ai/dsh-base",false],
   ["settings","@deepseek-ai/dsh-base",true,"!!js !ctx.get('profileContext')"],
   ["authorization","@deepseek-ai/dsh-base",true],
   ["deepseek-account","@deepseek-ai/dsh-base",false],
@@ -215,6 +215,7 @@ const PERSONAL: readonly Tuple[] = [
   ["acp","@deepseek-ai/dsh-acp-app",true],
   ["guling-plugin-webserver","guling-layer",true],
   ["guling-plugin-connection","guling-layer",true],
+  ["guling-plugin-config","guling-layer",true],
 ];
 const PERSONAL_NO_LOCAL_TOOLS: readonly Tuple[] = [
   ["tool-plugin-manager","@deepseek-ai/dsh-base",false],
@@ -237,7 +238,7 @@ const PERSONAL_NO_LOCAL_TOOLS: readonly Tuple[] = [
   ["agent-default-model","@deepseek-ai/dsh-base",true],
   ["jobs","@deepseek-ai/dsh-base",true],
   ["llm-retry","@deepseek-ai/dsh-base",true],
-  ["config-editor","@deepseek-ai/dsh-base",true,"!!js !ctx.get('profileContext')"],
+  ["config-editor","@deepseek-ai/dsh-base",false],
   ["settings","@deepseek-ai/dsh-base",true,"!!js !ctx.get('profileContext')"],
   ["authorization","@deepseek-ai/dsh-base",true],
   ["deepseek-account","@deepseek-ai/dsh-base",false],
@@ -320,6 +321,7 @@ const PERSONAL_NO_LOCAL_TOOLS: readonly Tuple[] = [
   ["acp","@deepseek-ai/dsh-acp-app",true],
   ["guling-plugin-webserver","guling-layer",true],
   ["guling-plugin-connection","guling-layer",true],
+  ["guling-plugin-config","guling-layer",true],
 ];
 const AUTHORING: readonly Tuple[] = [
   ["tool-plugin-manager","@deepseek-ai/dsh-base",true],
@@ -342,7 +344,7 @@ const AUTHORING: readonly Tuple[] = [
   ["agent-default-model","@deepseek-ai/dsh-base",true],
   ["jobs","@deepseek-ai/dsh-base",true],
   ["llm-retry","@deepseek-ai/dsh-base",true],
-  ["config-editor","@deepseek-ai/dsh-base",true,"!!js !ctx.get('profileContext')"],
+  ["config-editor","@deepseek-ai/dsh-base",false],
   ["settings","@deepseek-ai/dsh-base",true,"!!js !ctx.get('profileContext')"],
   ["authorization","@deepseek-ai/dsh-base",true],
   ["deepseek-account","@deepseek-ai/dsh-base",false],
@@ -425,6 +427,7 @@ const AUTHORING: readonly Tuple[] = [
   ["acp","@deepseek-ai/dsh-acp-app",true],
   ["guling-plugin-webserver","guling-layer",true],
   ["guling-plugin-connection","guling-layer",true],
+  ["guling-plugin-config","guling-layer",true],
 ];
 
 export const BASE_ROWS_V0_2_2_RC2: PolicyRecord<readonly KernelRow[]> = {
@@ -463,6 +466,7 @@ export const BASE_ROW_PACKAGES_V0_2_2_RC2: Readonly<Record<string, string>> = {
   "fs-sandbox": "@deepseek-ai/dsh-fs-sandbox",
   "goal": "@deepseek-ai/dsh-goal",
   "goal-round-driver": "@deepseek-ai/dsh-goal-round-driver",
+  "guling-plugin-config": "file:///opt/guling/dsh/guling-config-editor.mjs",
   "guling-plugin-connection": "file:///opt/guling/dsh/guling-connection.mjs",
   "guling-plugin-webserver": "@deepseek-ai/dsh-host-webserver",
   "hmr": "@deepseek-ai/dsh-hmr",
@@ -673,6 +677,7 @@ export const BASE_ROW_SHAPES_V0_2_2_RC2: PolicyRecord<Readonly<Record<string, Ba
     "fs-sandbox": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal-round-driver": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    "guling-plugin-config": {"keys":["config","id","name"],"configSha256":"layer-owned","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-connection": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-webserver": {"keys":["config","id","name"],"configSha256":"f80830eb5f02885534f89a0299b80a5cf9daa6838bbe0d4de1c96a54e4012be7","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "hmr": {"keys":["config","id","name"],"configSha256":"017d1b3141c8513471ad6d10320730ea717fd533d7758a6c96fd07fbc357f955","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
@@ -778,6 +783,7 @@ export const BASE_ROW_SHAPES_V0_2_2_RC2: PolicyRecord<Readonly<Record<string, Ba
     "fs-sandbox": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal-round-driver": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    "guling-plugin-config": {"keys":["config","id","name"],"configSha256":"layer-owned","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-connection": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-webserver": {"keys":["config","id","name"],"configSha256":"f80830eb5f02885534f89a0299b80a5cf9daa6838bbe0d4de1c96a54e4012be7","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "hmr": {"keys":["config","id","name"],"configSha256":"017d1b3141c8513471ad6d10320730ea717fd533d7758a6c96fd07fbc357f955","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
@@ -883,6 +889,7 @@ export const BASE_ROW_SHAPES_V0_2_2_RC2: PolicyRecord<Readonly<Record<string, Ba
     "fs-sandbox": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "goal-round-driver": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    "guling-plugin-config": {"keys":["config","id","name"],"configSha256":"layer-owned","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-connection": {"keys":["id","name"],"configSha256":"absent","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "guling-plugin-webserver": {"keys":["config","id","name"],"configSha256":"f80830eb5f02885534f89a0299b80a5cf9daa6838bbe0d4de1c96a54e4012be7","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     "hmr": {"keys":["config","id","name"],"configSha256":"017d1b3141c8513471ad6d10320730ea717fd533d7758a6c96fd07fbc357f955","otherSha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},

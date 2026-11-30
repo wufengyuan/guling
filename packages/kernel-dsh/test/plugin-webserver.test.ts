@@ -17,6 +17,8 @@ describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 插件应用的 Web �
         { id: 'guling-plugin-webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 18090 } },
         // spec 051 revision: Guling's connection provider, loaded from the sandbox root by absolute file URL
         { id: 'guling-plugin-connection', name: 'file:///opt/guling/dsh/guling-connection.mjs' },
+        // spec 051 revision 2026-11-29: Guling's configEditor provider, told the gateway the plugins' model endpoints use
+        { id: 'guling-plugin-config', name: 'file:///opt/guling/dsh/guling-config-editor.mjs', config: { modelBaseUrl: 'http://gw/v1', modelKeyEnv: 'K' } },
       ]);
     }
     for (const f of compilePatches(dialect, profile)) expect(inserts(f.content)).toEqual([]);

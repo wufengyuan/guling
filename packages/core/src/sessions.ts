@@ -1,5 +1,5 @@
 // Session proxy (spec 003 AC4–AC7): ownership, per-session queue, credentials, kernel event persistence.
-import type { CompositionPolicy, HarnessEvent, InstallTarget, KernelAdapter, KernelDriver, KernelPermissionRequest, KernelProfile, PromptImage, ToolMount } from '@guling/kernel-port';
+import type { CompositionPolicy, HarnessEvent, InstallTarget, KernelAdapter, KernelDriver, KernelPermissionRequest, KernelProfile, PluginRowConfig, PromptImage, ToolMount } from '@guling/kernel-port';
 import { auditOrAlert, directTransactor, type AuditSink, type Transactor } from './audit.ts';
 import { authorize, holdsPresetAuthor, type Principal } from './authz.ts';
 import type { Clock } from './clock.ts';
@@ -23,6 +23,7 @@ import { assertPluginsSupported, compositionPolicyFor } from './dsh-plugins/prep
 import { memberDisabledRows } from './market/effective.ts';
 import { dataDisabledRowsOf, dataMountsOf, mountUrlOf, type CompositionArchive, type DataMount, type MountDeclaration } from './data-plugins/mounts.ts';
 import { toolSource, type ToolSource } from './workbench/tool-source.ts';
+import { pluginConfigsFor, type PluginSettingsRecord } from './plugin-settings.ts';
 
 /** Spec 039 design 9: interactive sessions on personal instances. */
 /** Spec 021 T024 (A5): domain separation of the skill-read audit's name HMAC. */
@@ -44,6 +45,11 @@ export interface PersonalSessionConfig {
    * toggleable rows the policy keeps on only). Joined into `memberDisabledRows`; a read failure throws (no start).
    */
   builtinRows?(tenantId: string, memberId: string, spaceId: string, adapter: KernelAdapter, policy: CompositionPolicy): Promise<string[]>;
+  /**
+   * Spec 051 revision 2026-11-29: the member's saved plugin settings (rows of these packages). A read failure throws (no
+   * start with settings silently dropped).
+   */
+  pluginSettings?(tenantId: string, memberId: string, packageNames: readonly string[]): Promise<PluginSettingsRecord[]>;
   /** `KernelPermissionService` (kernel-permissions.ts), structurally: no import cycle through approvals. */
   kernelPermissions?: {
     handle(target: { tenantId: string; sessionId: string; spaceId: string; memberId: string; instanceClass: 'personal' | 'authoring'; turnDeadline?: Date; workspaceRoot?: string }, request: KernelPermissionRequest, tools: KernelPermissionTools, signal: AbortSignal): Promise<'allow-once' | 'reject'>;
@@ -1075,7 +1081,7 @@ export class SessionService {
    * content), local tools and composition policy, the effective set filtered to the kernel version (`compatibleWith`),
    * `assertPluginsSupported` on that filtered set, then the row disables in effect. The pool hashes the result.
    */
-  private async personalCompositionInputs(cfg: PersonalSessionConfig, tenantId: string, memberId: string, spaceId: string, purpose: Purpose, kernelVersion: string): Promise<Pick<PersonalAcquire, 'domainOnly' | 'executableContent' | 'capabilityPolicy' | 'plugins' | 'localTools' | 'memberDisabledRows' | 'rowArchive' | 'dataDisabledRows'>> {
+  private async personalCompositionInputs(cfg: PersonalSessionConfig, tenantId: string, memberId: string, spaceId: string, purpose: Purpose, kernelVersion: string): Promise<Pick<PersonalAcquire, 'domainOnly' | 'executableContent' | 'capabilityPolicy' | 'plugins' | 'localTools' | 'memberDisabledRows' | 'rowArchive' | 'dataDisabledRows' | 'pluginConfigs'>> {
     let executableContent = true;
     try {
       executableContent = await cfg.executable.executable(tenantId, memberId, spaceId, purpose);
@@ -1106,7 +1112,15 @@ export class SessionService {
     const dataRows = capabilityPolicy === 'baseline' ? [] : dataDisabledRowsOf(compositionArchivesOf(plugins));
     // Security L14: data mounts count as executable third-party content (domain-only in a patient-data space).
     const withData = dataRows.length > 0 && !executableContent ? { executableContent: true, domainOnly: (await cfg.involvesPatientData?.(tenantId, spaceId).catch(() => true)) ?? true } : {};
-    return { domainOnly, executableContent, capabilityPolicy, plugins, localTools, ...withData, ...(rows.rows.length > 0 ? { memberDisabledRows: rows.rows, rowArchive: rows.rowArchive } : {}), ...(dataRows.length > 0 ? { dataDisabledRows: dataRows } : {}) };
+    // Spec 051 revision 2026-11-29: the member's saved plugin settings of plugins in this set (plugin rows only).
+    let pluginConfigs: PluginRowConfig[] = [];
+    const facet = adapter?.capabilities.pluginSettings === true ? adapter.profilePreparation?.pluginSettings : undefined;
+    if (cfg.pluginSettings !== undefined && facet !== undefined && plugins.length > 0 && capabilityPolicy !== 'baseline' && adapter?.profilePreparation !== undefined) {
+      const records = await cfg.pluginSettings(tenantId, memberId, [...new Set(plugins.map((x) => x.root.name))]);
+      const base = new Set(adapter.profilePreparation.baseRows(capabilityPolicy).map((r) => r.id));
+      pluginConfigs = pluginConfigsFor(records, plugins, kernelVersion, capabilityPolicy, base, (c) => facet.admissible(c));
+    }
+    return { domainOnly, executableContent, capabilityPolicy, plugins, localTools, ...withData, ...(rows.rows.length > 0 ? { memberDisabledRows: rows.rows, rowArchive: rows.rowArchive } : {}), ...(dataRows.length > 0 ? { dataDisabledRows: dataRows } : {}), ...(pluginConfigs.length > 0 ? { pluginConfigs } : {}) };
   }
 
   /** Spec 040 AC10: native permission requests of a personal instance go to the session's member (once per driver). */
@@ -1708,7 +1722,7 @@ export class SessionService {
       if (by === 'member') await this.recomposeAuthoring(p.tenantId, own.personal!.memberId, own.personal!.spaceId, instanceId);
     } else if (by === 'member' && typeof cfg === 'object' && cfg.plugins !== undefined) {
       await this.pool.refreshPersonalComposition(p.tenantId, instanceId, async (a) => {
-        const { memberDisabledRows: _old, rowArchive: _oldMap, ...rest } = a;
+        const { memberDisabledRows: _old, rowArchive: _oldMap, pluginConfigs: _oldConfigs, ...rest } = a;
         return { ...rest, ...(await this.personalCompositionInputs(cfg, a.tenantId, a.memberId, a.spaceId, a.purpose, a.kernelVersion)) };
       });
     }

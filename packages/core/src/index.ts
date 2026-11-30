@@ -285,6 +285,7 @@ export { argsCarryLedgerValue, compactView, EXECUTOR_LIMITS, ExecutorLedger, mar
 export { checkStructured, ExecutorSealService, parseNoDuplicates, REDACTED_TEXT, replaceLedgerValues, SEAL_REFUSAL_TEXT, SEAL_TEXT_MAX, type ExecutorSealContext, type ExecutorSealStore, type SealOutcome, type SealRefusal } from './executor-seal.ts';
 export { EXECUTOR_DELIVERY, EXECUTOR_INSTRUCTIONS, EXECUTOR_RUN_LIMITS, executorInstructions, ExecutorService, MAX_DELEGATIONS_PER_HUMAN_TURN, type ExecutorDataPlane, type ExecutorEnd, type ExecutorEnvironment, type ExecutorParentPort, type ExecutorRecord, type ExecutorStatus, type ExecutorStore } from './executors.ts';
 export { clientPathOf, PLUGIN_APP_BODY_MAX, PluginAppService, type PluginApp, type PluginAppCatalogItem, type PluginAppDeps, type PluginAppHttpRequest, type PluginAppHttpResponse, type PluginAppSession } from './plugin-apps.ts';
+export { checkPluginConfig, pluginConfigsFor, validRecord, type PluginConfigArchive, type PluginConfigVerdict, type PluginSettingsRecord, type PluginSettingsStore } from './plugin-settings.ts';
 // Spec 056 package A: the console's governance overview (access policy, plugin matrix, approvals, runtime).
 export * from './console-governance.ts';
 // Spec 056 package B: the knowledge base.

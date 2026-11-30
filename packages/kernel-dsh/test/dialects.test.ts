@@ -38,12 +38,13 @@ describe.each(DIALECTS.map((d) => [d.id, d] as const))('%s 个人能力集', (_i
     const entries = (c: string) => JSON.parse(c) as { id: string; disabled?: boolean; config?: unknown }[];
     const p = entries(personal[1]!.content);
     expect(p.filter((e) => e.disabled === false).map((e) => e.id).toSorted()).toEqual([...dialect.personalRows].toSorted());
-    expect(p.filter((e) => e.disabled === true).map((e) => e.id).toSorted()).toEqual([...dialect.personalDisabledRows].toSorted());
+    // Spec 051 revision 2026-11-29: DSH's config editor row is replaced by Guling's provider in this layer.
+    expect(p.filter((e) => e.disabled === true).map((e) => e.id).toSorted()).toEqual([...dialect.personalDisabledRows, 'config-editor'].toSorted());
     const security = entries(compilePatches(dialect, profile)[1]!.content);
     expect(p.find((e) => e.id === 'agent-instructions')).toEqual(security.find((e) => e.id === 'agent-instructions'));
     const off = entries(compilePatches(dialect, profile, { policy: 'personal-no-local-tools', memberDisabledRows: ['x-row'] })[1]!.content);
     const disabledNow = off.filter((e) => e.disabled === true).map((e) => e.id);
-    expect(disabledNow.filter((id) => !dialect.personalDisabledRows.includes(id)).toSorted()).toEqual([...LOCAL_TOOLS, 'x-row'].toSorted());
+    expect(disabledNow.filter((id) => !dialect.personalDisabledRows.includes(id)).toSorted()).toEqual([...LOCAL_TOOLS, 'x-row', 'config-editor'].toSorted());
     expect(compilePatches(dialect, profile, { policy: 'baseline', memberDisabledRows: [] })).toEqual(compilePatches(dialect, profile));
   });
 

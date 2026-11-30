@@ -6,6 +6,8 @@
 import type { AuditSink } from './audit.ts';
 import type { Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
+import type { PluginSettingsFacet } from '@guling/kernel-port';
+import { checkPluginConfig, type PluginSettingsStore } from './plugin-settings.ts';
 import type { HostClass } from './runtime-pool.ts';
 
 export const PLUGIN_APP_ID_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
@@ -92,6 +94,11 @@ export interface PluginAppDeps {
   rpm?: number;
   /** Security review M3: requests in flight per member (default 4). */
   inFlight?: number;
+  /** Spec 051 revision 2026-11-29: the member's saved plugin settings and the instance's plugin-interface activity. */
+  settings?: PluginSettingsStore;
+  /** The kernel's settings facet for the instance (its kernel version has the `pluginSettings` capability); else undefined. */
+  pluginSettingsOf?(tenantId: string, instanceId: string): PluginSettingsFacet | undefined;
+  log?: (e: Record<string, unknown>) => void;
 }
 
 export interface PluginApp {
@@ -131,6 +138,9 @@ export class PluginAppService {
   /** The intake host runs one read-file sandbox at a time ("intake host busy"): module reads are queued, and retried. */
   private readQueue: Promise<unknown> = Promise.resolve();
   private readonly loading = new Map<string, Promise<{ source: string; path: string }>>();
+  /** Instance key → last activity write (at most one per 15 s) and the settings read in flight (one, plus one queued). */
+  private readonly touched = new Map<string, number>();
+  private readonly syncing = new Map<string, { again: boolean }>();
 
   constructor(d: PluginAppDeps) {
     this.d = d;
@@ -327,21 +337,96 @@ export class PluginAppService {
     if (running >= (this.d.inFlight ?? 4)) throw new DomainError('rate-limited', '插件请求过多，请等待前面的请求完成', { publicCode: 'rate-limited' });
     this.running.set(p.memberId, running + 1);
     let res: PluginAppHttpResponse;
+    let target: { s: PluginAppSession; host: string } | undefined;
     try {
       const { s } = await this.app(p, sessionId, appId);
       const host = await this.d.hostOf(s.tenantId, s.instanceId);
       if (host === undefined || this.d.appHttp === undefined) throw new DomainError('unavailable', '个人实例未运行，请先在会话中发送一条消息启动实例', { publicCode: 'plugin-app-instance-stopped' });
+      // Security review M3: only requests that act (the page's polling of a GET resource does not keep the window open).
+      if (r.method !== 'GET' && r.method !== 'HEAD') await this.touch(s);
       try {
         res = await this.d.appHttp(host, s.instanceId, { method: r.method, path: r.path, headers, bodyBase64: r.bodyBase64 });
       } catch (error) {
         throw new DomainError('unavailable', '插件后端暂不可用，请稍后再试', { publicCode: 'plugin-app-backend-unavailable', cause: error });
       }
+      target = { s, host };
     } finally {
       const n = (this.running.get(p.memberId) ?? 1) - 1;
       if (n <= 0) this.running.delete(p.memberId);
       else this.running.set(p.memberId, n);
     }
     const status = Number.isInteger(res.status) && res.status >= 100 && res.status <= 599 ? res.status : 502;
+    // A request that may have saved settings (the page's save is a POST): read the instance's record afterwards.
+    if (target !== undefined && r.method !== 'GET' && r.method !== 'HEAD' && status < 500) this.syncSettings(target.s, target.host);
     return { status, headers: res.headers.filter(([k, v]) => RESPONSE_HEADERS.has(k) && HEADER_VALUE_RE.test(v)).slice(0, 16), bodyBase64: res.bodyBase64 };
+  }
+
+  /**
+   * Spec 051 revision 2026-11-29: the member uses the instance through a plugin's interface now — a model request the plugin
+   * makes from it (e.g. a batch started on its page) falls inside the instance's model turn window for the next 5 minutes
+   * (migration 0066). A write failure only leaves the window as it was (the gateway decides; nothing is opened here).
+   */
+  private async touch(s: PluginAppSession): Promise<void> {
+    if (this.d.settings === undefined) return;
+    const key = `${s.tenantId}\u0000${s.instanceId}`;
+    const now = this.now();
+    if (now - (this.touched.get(key) ?? 0) < 15_000) return;
+    this.touched.set(key, now);
+    if (this.touched.size > 10_000) this.touched.delete(this.touched.keys().next().value!);
+    await this.d.settings.touchApp(s.tenantId, s.instanceId).catch((e: unknown) => {
+      this.touched.delete(key);
+      this.d.log?.({ level: 'warn', event: 'plugin-app.touch-failed', tenantId: s.tenantId, instanceId: s.instanceId, error: String(e) });
+    });
+  }
+
+  /** Reads the settings the instance recorded and stores the member's rows (one read at a time per instance; never throws). */
+  private syncSettings(s: PluginAppSession, host: string): void {
+    const facet = this.d.pluginSettingsOf?.(s.tenantId, s.instanceId);
+    if (this.d.settings === undefined || this.d.appHttp === undefined || facet === undefined) return;
+    const key = `${s.tenantId}\u0000${s.instanceId}`;
+    const running = this.syncing.get(key);
+    if (running !== undefined) {
+      running.again = true;
+      return;
+    }
+    const state = { again: false };
+    this.syncing.set(key, state);
+    void (async () => {
+      try {
+        do {
+          state.again = false;
+          await this.readSettings(s, host, facet);
+        } while (state.again);
+      } catch (error) {
+        this.d.log?.({ level: 'warn', event: 'plugin-settings.sync-failed', tenantId: s.tenantId, instanceId: s.instanceId, error: String(error) });
+      } finally {
+        this.syncing.delete(key);
+      }
+    })();
+  }
+
+  private async readSettings(s: PluginAppSession, host: string, facet: PluginSettingsFacet): Promise<void> {
+    const res = await this.d.appHttp!(host, s.instanceId, { method: 'GET', path: facet.recordPath, headers: { accept: 'application/json' }, bodyBase64: '' });
+    if (res.status !== 200 || res.bodyBase64.length > 1_000_000) return;
+    const rows = facet.parseRecord(JSON.parse(Buffer.from(res.bodyBase64, 'base64').toString('utf8')));
+    if (rows.length === 0) return;
+    // The versions of the instance's plugins (current generation); a row of any other package is ignored.
+    const apps = await this.appsOf(s);
+    for (const row of rows) {
+      const app = apps.find((a) => a.id === row.packageName);
+      if (app === undefined) continue;
+      const v = checkPluginConfig(row.config);
+      if (!v.ok || !facet.admissible(v.config)) {
+        this.d.log?.({ level: 'warn', event: 'plugin-settings.refused', tenantId: s.tenantId, instanceId: s.instanceId, package: row.packageName, rowId: row.rowId, reason: v.ok ? 'inadmissible' : v.reason });
+        continue;
+      }
+      const before = (await this.d.settings!.list(s.tenantId, s.memberId, [row.packageName])).find((x) => x.rowId === row.rowId)?.config ?? {};
+      const keys = [...new Set([...Object.keys(before), ...Object.keys(v.config)])].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(v.config[k])).toSorted();
+      if (keys.length === 0) continue;
+      // Security review M1: every stored change is audited (changed key names, never values) before it is stored; an
+      // audit failure stores nothing (the instance keeps the values until it restarts).
+      await this.d.audit.record({ type: 'plugin-settings.saved', tenantId: s.tenantId, actor: s.memberId, target: s.instanceId, after: { sessionId: s.id, instanceId: s.instanceId, package: row.packageName, version: app.version, rowId: row.rowId, keys: keys.slice(0, 64) } });
+      await this.d.settings!.put(s.tenantId, s.memberId, { packageName: row.packageName, rowId: row.rowId, packageVersion: app.version, config: v.config });
+    }
   }
 }

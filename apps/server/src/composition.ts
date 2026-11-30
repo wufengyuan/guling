@@ -116,6 +116,7 @@ import {
   PgMemberProviderStore,
   PgModelProviderStore,
   PgAgentSettingsStore,
+  PgPluginSettingsStore,
   PgExecutorStore,
   PgSpaceConfigStore,
   PgAuditSink,
@@ -824,6 +825,8 @@ export function composeServices(
   const modelProviderStore = new PgModelProviderStore(db);
   const memberProviderStore = new PgMemberProviderStore(db);
   // Spec 055: 设置 › 内置插件 / Agent 预设 — the member's built-in row disables and default preset per space.
+  // Spec 051 revision 2026-11-29: members' saved settings of third-party DSH plugins (and plugin-interface activity).
+  const pluginSettings = new PgPluginSettingsStore(db);
   const agentSettings = new AgentSettingsService({
     store: new PgAgentSettingsStore(db),
     audit,
@@ -884,6 +887,8 @@ export function composeServices(
               localTools: localToolsFor,
               // Spec 055: the member's built-in row disables (member-toggleable rows only) join memberDisabledRows.
               builtinRows: (tenantId: string, memberId: string, spaceId: string, adapter: KernelAdapter, policy: CompositionPolicy) => agentSettings.disabledRowsFor(tenantId, memberId, spaceId, adapter, policy),
+              // Spec 051 revision 2026-11-29: saved plugin settings enter the last patch layer.
+              pluginSettings: (tenantId: string, memberId: string, packageNames: readonly string[]) => pluginSettings.list(tenantId, memberId, packageNames),
               kernelPermissions: { handle: (target, request, tools, signal) => kernelPermissions.handle(target, request, tools, signal) },
               // Spec 021 T024 (A5): the skill-read audit's name HMAC (tenant columns KEK, Transit HMAC).
               hmac: envelope.hmac,
@@ -1211,6 +1216,14 @@ export function composeServices(
         }),
     ...(pluginAppHosts?.appHttp === undefined ? {} : { appHttp: (hostId: string, instanceId: string, r: Parameters<HttpPersonalHosts['appHttp']>[2]) => pluginAppHosts.appHttp!.call(personalHosts, hostId, instanceId, r) }),
     audit,
+    settings: pluginSettings,
+    // Spec 051 revision 2026-11-29: the instance's kernel version decides whether (and how) its settings are recorded.
+    pluginSettingsOf: (tenantId, instanceId) => {
+      const live = pool.personalLive(tenantId).find((r) => r.id === instanceId);
+      const adapter = live === undefined ? undefined : kernels.resolve(live.kernelVersion, 'personal')?.adapter;
+      return adapter?.capabilities.pluginSettings === true ? adapter.profilePreparation?.pluginSettings : undefined;
+    },
+    log,
   });
   // Spec 053: "修改此插件" — an installed version (the caller's personal instance's current generation, definer functions) as a
   // draft in a new authoring session; files read in the intake host's read-file sandbox (one at a time, retried while busy).

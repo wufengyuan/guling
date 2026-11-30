@@ -296,7 +296,7 @@ export function rowRestricted(r: RowShape, rule: RowPackageRule, policy: Composi
  * Steps 6–8: a kernel-scope package, a package of the kernel's install tree (every package without the list), a path /
  * URL / non-bare specifier or a Node built-in.
  */
-function foreignSpecifier(P: string, rule: RowPackageRule): boolean {
+export function foreignSpecifier(P: string, rule: Pick<RowPackageRule, 'kernelScope' | 'kernelTreePackages'>): boolean {
   if (rule.kernelScope.test(P)) return true;
   if (rule.kernelTreePackages === undefined || rule.kernelTreePackages.has(packageOf(P))) return true;
   return !BARE.test(P) || isBuiltin(packageOf(P));

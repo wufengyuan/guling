@@ -54,6 +54,8 @@ export interface CompositionInput {
   dataDisabledRows?: readonly string[];
   /** Spec 043 AC9: an authoring instance's trial rows (enter the hash only when non-empty). */
   trials?: readonly { trialId: string; sha256: string; origin: 'draft' | 'review' }[];
+  /** Spec 051 revision 2026-11-29: the member's saved plugin settings (enter the hash only when non-empty). */
+  pluginConfigs?: readonly { rowId: string; config: Readonly<Record<string, unknown>> }[];
 }
 
 const canonical = (v: unknown): unknown => {
@@ -66,7 +68,7 @@ const canonical = (v: unknown): unknown => {
 export function compositionOf(c: CompositionInput): string {
   const profileHash = createHash('sha256').update(JSON.stringify(canonical(c.profile))).digest('hex');
   // v2 (spec 040): every 9.1 instance restarts once, idle, with the personal composition.
-  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent, ...((c.memberDisabledRows ?? []).length > 0 ? { memberDisabledRows: [...new Set(c.memberDisabledRows)].toSorted() } : {}), ...((c.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: [...new Set(c.dataDisabledRows)].toSorted() } : {}), ...((c.trials ?? []).length > 0 ? { trials: [...c.trials!].map((t) => ({ trialId: t.trialId, sha256: t.sha256, origin: t.origin })).toSorted((a, b) => a.trialId.localeCompare(b.trialId)) } : {}) }));
+  return JSON.stringify(canonical({ v: 2, kernelVersion: c.kernelVersion, profileHash, capabilityPolicy: c.capabilityPolicy, plugins: [...c.plugins].toSorted((a, b) => a.sha256.localeCompare(b.sha256)), presets: [...(c.presets ?? [])].toSorted(), domainOnly: c.domainOnly, executableContent: c.executableContent, ...((c.memberDisabledRows ?? []).length > 0 ? { memberDisabledRows: [...new Set(c.memberDisabledRows)].toSorted() } : {}), ...((c.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: [...new Set(c.dataDisabledRows)].toSorted() } : {}), ...((c.trials ?? []).length > 0 ? { trials: [...c.trials!].map((t) => ({ trialId: t.trialId, sha256: t.sha256, origin: t.origin })).toSorted((a, b) => a.trialId.localeCompare(b.trialId)) } : {}), ...((c.pluginConfigs ?? []).length > 0 ? { pluginConfigs: [...c.pluginConfigs!].map((x) => ({ rowId: x.rowId, config: x.config })).toSorted((a, b) => (a.rowId < b.rowId ? -1 : 1)) } : {}) }));
 }
 
 export function compositionHash(c: CompositionInput): Buffer {

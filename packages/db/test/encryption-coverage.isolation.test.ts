@@ -58,6 +58,8 @@ export const EXTERNAL_FREE_TEXT: readonly { column: string; detection?: string }
   { column: 'eval_cases.regex', detection: 'sensitiveFindings' },
   { column: 'artifacts.title', detection: 'sensitiveFindings' },
   { column: 'artifacts.review_note', detection: 'sensitiveFindings' },
+  // Spec 051 revision 2026-11-29: a member's plugin settings (no credential; checked before writing, refused on a hit).
+  { column: 'member_plugin_settings.config', detection: 'sensitiveFindings（写入前，命中即拒绝）' },
 ];
 
 let db: ScratchDb;

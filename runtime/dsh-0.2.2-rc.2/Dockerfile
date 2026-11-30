@@ -134,9 +134,11 @@ COPY --from=sbxtools /opt/trivy/trivy /opt/sbxroot/opt/trivy/trivy
 COPY --from=pywheels /opt/pywheels /opt/sbxroot/opt/guling/pywheels
 # 规格 051 修订：古灵的 connection 提供者（个人 / 创作层以绝对 file URL 加载的 DSH 插件行 guling-plugin-connection）。
 COPY packages/kernel-dsh/host-plugins/guling-connection.mjs /opt/sbxroot/opt/guling/dsh/guling-connection.mjs
+# 规格 051 修订（2026-11-29）：古灵的 configEditor 提供者（插件设置页保存；取代 DSH 的 config-editor 行）。
+COPY packages/kernel-dsh/host-plugins/guling-config-editor.mjs /opt/sbxroot/opt/guling/dsh/guling-config-editor.mjs
 RUN set -eu; R=/opt/sbxroot; \
   printf '[global]\nno-index = true\nfind-links = /opt/guling/pywheels\ndisable-pip-version-check = true\n' > "$R/etc/pip.conf"; chmod 0644 "$R/etc/pip.conf"; \
-  chmod -R a+rX,go-w "$R/opt/guling/pywheels"; chmod 0755 "$R/opt/guling/dsh"; chmod 0644 "$R/opt/guling/dsh/guling-connection.mjs"; \
+  chmod -R a+rX,go-w "$R/opt/guling/pywheels"; chmod 0755 "$R/opt/guling/dsh"; chmod 0644 "$R/opt/guling/dsh/guling-connection.mjs" "$R/opt/guling/dsh/guling-config-editor.mjs"; \
   rm -rf "$R/app" "$R/var/lib/guling" "$R/data" "$R/etc/ssl/private"; \
   chmod 0755 "$R/usr/local/bin/pnpm"; \
   mkdir -p "$R/inst/dsh-home" "$R/inst/home" "$R/inst/agents-home" "$R/inst/launch" "$R/inst/profile" "$R/run/up" "$R/data/ws" "$R/ws" "$R/presets" "$R/roots/dsh-home" "$R/roots/agents-home"; \

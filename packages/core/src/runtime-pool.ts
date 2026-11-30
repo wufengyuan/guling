@@ -1,6 +1,6 @@
 // Runtime pool (ADR-0003, spec 003 AC1–AC3, AC8, AC9b): space-config-keyed DSH instances behind runtime-host.
 import { createHash, randomBytes } from 'node:crypto';
-import { executorModelRouting, withInstanceSecrets, type CompositionPolicy, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type StdioChannel } from '@guling/kernel-port';
+import { executorModelRouting, withInstanceSecrets, type CompositionPolicy, type HarnessEvent, type KernelAdapter, type KernelDriver, type KernelProfile, type LaunchPlan, type PluginRowConfig, type StdioChannel } from '@guling/kernel-port';
 import type { PluginArchiveRef } from './dsh-plugins/effective-set.ts';
 import { PreparationFailed, type PreparationPipeline } from './dsh-plugins/pipeline.ts';
 import { pluginSetUnavailable } from './dsh-plugins/effective-set.ts';
@@ -219,6 +219,8 @@ export interface PersonalAcquire extends PersonalKey {
   rowArchive?: ReadonlyMap<string, string>;
   /** Spec 044 (kernel L1): data rows disabled in the last layer; part of the composition hash. */
   dataDisabledRows?: string[];
+  /** Spec 051 revision 2026-11-29: the member's saved plugin settings, written into the last layer; part of the hash. */
+  pluginConfigs?: PluginRowConfig[];
   /**
    * Spec 040 AC15: the session's personal preset file. It is sent only when the instance's composition (the running one,
    * or the one being started) holds its hash; `acquirePersonal` reports whether it did (`presetMounted`).
@@ -756,7 +758,7 @@ export class RuntimePool {
 
   /** Composition hash v2 (spec 040 design 3.2). */
   personalComposition(a: PersonalAcquire): Buffer {
-    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [], dataDisabledRows: a.dataDisabledRows ?? [], trials: (a.plugins ?? []).filter((p) => p.trial !== undefined).map((p) => ({ trialId: p.trial!.trialId, sha256: p.sha256, origin: p.trial!.origin })) });
+    return compositionHash({ kernelVersion: a.kernelVersion, profile: a.profile, capabilityPolicy: a.capabilityPolicy ?? 'baseline', plugins: (a.plugins ?? []).map((p) => ({ sha256: p.sha256, name: p.root.name, version: p.root.version })), presets: a.presets ?? [], domainOnly: a.domainOnly, executableContent: a.executableContent, memberDisabledRows: a.memberDisabledRows ?? [], dataDisabledRows: a.dataDisabledRows ?? [], pluginConfigs: a.pluginConfigs ?? [], trials: (a.plugins ?? []).filter((p) => p.trial !== undefined).map((p) => ({ trialId: p.trial!.trialId, sha256: p.sha256, origin: p.trial!.origin })) });
   }
 
   /** Spec 040: a personal composition or any plugin needs the preparation pipeline; the 9.1 baseline without plugins does not. */
@@ -922,7 +924,7 @@ export class RuntimePool {
     const binding = this.kernels.resolve(a.kernelVersion, 'personal');
     if (binding === undefined) throw personalUnavailable();
     const profile = this.personalProfile(a.profile);
-    const { instanceSecrets: _ignored, ...adapterPlanRaw } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [], ...((a.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: a.dataDisabledRows } : {}) } }) as LaunchPlan;
+    const { instanceSecrets: _ignored, ...adapterPlanRaw } = binding.adapter.plan({ instanceId, profile, composition: { policy: a.capabilityPolicy ?? 'baseline', memberDisabledRows: a.memberDisabledRows ?? [], ...((a.dataDisabledRows ?? []).length > 0 ? { dataDisabledRows: a.dataDisabledRows } : {}), ...((a.pluginConfigs ?? []).length > 0 ? { pluginConfigs: a.pluginConfigs } : {}) } }) as LaunchPlan;
     // Spec 043 (kernel review L1): an authoring instance's package manager points at its loopback `pkg` forwarder.
     const authoringEnv = a.instanceClass === 'authoring' ? binding.adapter.authoringEnv?.(AUTHORING_REGISTRY_URL) : undefined;
     if (a.instanceClass === 'authoring' && authoringEnv === undefined) throw authoringUnavailable();

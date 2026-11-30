@@ -74,6 +74,18 @@ export interface InstanceComposition {
    * `memberDisabledRows`; part of the composition hash). Sorted. Absent = none.
    */
   dataDisabledRows?: readonly string[];
+  /**
+   * Spec 051 revision 2026-11-29: settings a member saved on a plugin's settings page, per plugin row (never a base row),
+   * written into the last patch layer; the dialect points the row's model endpoints at the gateway. Plain JSON data, no
+   * credentials. Sorted by row id; part of the composition hash. Absent = none.
+   */
+  pluginConfigs?: readonly PluginRowConfig[];
+}
+
+/** One plugin row's saved settings (spec 051 revision 2026-11-29). */
+export interface PluginRowConfig {
+  rowId: string;
+  config: Readonly<Record<string, unknown>>;
 }
 
 export interface InstanceRequest {
@@ -187,6 +199,22 @@ export interface ProfilePreparation {
   restrictedPluginRows?(dumpConfigText: string, policy: CompositionPolicy, ownPackages: ReadonlySet<string>): string[];
   /** Spec 050: whether a package name is in the kernel's own scope. Optional: absent → every package counts as in scope. */
   kernelScopePackage?(name: string): boolean;
+  /** Spec 051 revision 2026-11-29: present only with the `pluginSettings` capability. */
+  pluginSettings?: PluginSettingsFacet;
+}
+
+/**
+ * Spec 051 revision 2026-11-29: how a plugin's saved settings travel between an instance and the platform. The instance
+ * records them on a loopback path of its web server (read through the app tunnel; the record is untrusted: anything in the
+ * member's sandbox can answer it); the platform stores plain data only and hands back `PluginRowConfig`s.
+ */
+export interface PluginSettingsFacet {
+  /** Loopback path of the record (an exact path, never reachable from a plugin frame). */
+  recordPath: string;
+  /** The rows of a record body, shape-checked (kernel and platform rows dropped); `packageName` is the row module's package. */
+  parseRecord(body: unknown): { rowId: string; packageName: string; config: unknown }[];
+  /** Whether a saved config may enter the last layer (no expression, no nested entry the row rules would restrict). */
+  admissible(config: unknown): boolean;
 }
 
 export type ToolOrigin = { kind: 'builtin' } | { kind: 'mcp'; server: string } | { kind: 'other' };

@@ -293,7 +293,65 @@ export const PLUGIN_WEBSERVER_ROW = { id: 'guling-plugin-webserver', name: '@dee
  */
 export const PLUGIN_CONNECTION_FILE = '/opt/guling/dsh/guling-connection.mjs';
 export const PLUGIN_CONNECTION_ROW = { id: 'guling-plugin-connection', name: `file://${PLUGIN_CONNECTION_FILE}` } as const;
-const pluginWebServer = (): LayerEntry => ({ insert: [{ ...PLUGIN_WEBSERVER_ROW, config: { ...PLUGIN_WEBSERVER_ROW.config } }, { ...PLUGIN_CONNECTION_ROW }] });
+/**
+ * Spec 051 revision (2026-11-29): Guling's `configEditor` provider (`host-plugins/guling-config-editor.mjs`, copied into the
+ * sandbox root by the runtime image) replaces DSH's `config-editor` row, which writes the profile's own patch file (read-only
+ * and Guling-owned here). A plugin's settings page saves through it; the saved values reach Guling through the app tunnel
+ * and come back as plugin-row entries of this layer. Its config names the gateway the plugins' model endpoints use.
+ */
+export const PLUGIN_CONFIG_EDITOR_FILE = '/opt/guling/dsh/guling-config-editor.mjs';
+export const PLUGIN_CONFIG_EDITOR_ROW = { id: 'guling-plugin-config', name: `file://${PLUGIN_CONFIG_EDITOR_FILE}` } as const;
+/** DSH's own editor row (disabled in the personal and authoring layers; Guling's row provides the same service). */
+export const DSH_CONFIG_EDITOR_ROW = 'config-editor';
+
+/** DSH's loader evaluates a config value `{ __jsExpr }` (`!!js`) when the row starts: the credential stays an env reference. */
+const credentialRef = (env: string) => ({ __jsExpr: `process.env.${env}` });
+const ENDPOINT_KEY = /^(.*?)(base_url|baseurl)$/i;
+/** Same rule as the shim's `partnerKey` (guling-config-editor.mjs; both pinned by tests). */
+export function partnerKey(endpointKey: string): string | undefined {
+  const m = ENDPOINT_KEY.exec(endpointKey);
+  if (m === null) return undefined;
+  if (m[2]!.includes('_')) return `${m[1]}api_key`;
+  return m[1] === '' ? 'apiKey' : `${m[1]}ApiKey`;
+}
+/** A saved plugin config with every model endpoint at the gateway and its credential the instance variable (shim `withGateway`). */
+export function pluginConfigWithGateway(config: Readonly<Record<string, unknown>>, gw: { baseUrl: string; apiKeyEnv: string }): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...config };
+  for (const k of Object.keys(config).filter((key) => ENDPOINT_KEY.test(key) && typeof config[key] === 'string')) {
+    out[k] = gw.baseUrl;
+    out[partnerKey(k)!] = credentialRef(gw.apiKeyEnv);
+  }
+  return out;
+}
+const hasExpr = (v: unknown, depth = 0): boolean =>
+  depth > 32 || (v !== null && typeof v === 'object' && (['__jsExpr', '__proto__', 'constructor', 'prototype'].some((k) => Object.hasOwn(v, k)) || Object.values(v).some((x) => hasExpr(x, depth + 1))));
+
+const hasNestedId = (v: unknown, depth = 0, top = true): boolean =>
+  depth > 32 || (v !== null && typeof v === 'object' && ((!top && !Array.isArray(v) && Object.hasOwn(v, 'id')) || Object.values(v).some((x) => hasNestedId(x, depth + 1, false))));
+
+function pluginHostRows(profile: KernelProfile, composition: InstanceComposition, base: ReadonlySet<string>): LayerEntry[] {
+  const gw = profile.modelGateway;
+  const saved = composition.pluginConfigs ?? [];
+  for (const c of saved) {
+    // Saved settings target plugin rows only, carry plain data only (the server stores no expression, the shim none either).
+    if (base.has(c.rowId) || c.rowId.startsWith('guling-') || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(c.rowId)) throw new KernelError('invalid-profile', `plugin config targets a non-plugin row: ${c.rowId}`);
+    if (hasExpr(c.config)) throw new KernelError('invalid-profile', `plugin config of ${c.rowId} carries an expression`);
+    // The platform drops configs the spec 050 step-4 rule would restrict (`pluginSettings.admissible`); a nested entry here
+    // means that check was bypassed.
+    if (hasNestedId(c.config)) throw new KernelError('invalid-profile', `plugin config of ${c.rowId} carries a nested entry`);
+  }
+  return [
+    { id: DSH_CONFIG_EDITOR_ROW, disabled: true },
+    {
+      insert: [
+        { ...PLUGIN_WEBSERVER_ROW, config: { ...PLUGIN_WEBSERVER_ROW.config } },
+        { ...PLUGIN_CONNECTION_ROW },
+        { ...PLUGIN_CONFIG_EDITOR_ROW, config: { modelBaseUrl: gw.baseUrl, modelKeyEnv: gw.apiKeyEnv } },
+      ],
+    },
+    ...[...saved].toSorted((a, b) => (a.rowId < b.rowId ? -1 : 1)).map((c): PatchEntry => ({ id: c.rowId, config: pluginConfigWithGateway(c.config, gw) })),
+  ];
+}
 
 /** The personal layer for a row set (shared by later dialects that add rows). */
 export function personalLayerFor(rows: readonly string[], disabledRows: readonly string[], localToolRows: readonly string[], baseRows: Readonly<Record<string, readonly { id: string }[]>>, memberToggleable: readonly string[] = MEMBER_TOGGLEABLE_ROWS) {
@@ -309,7 +367,7 @@ export function personalLayerFor(rows: readonly string[], disabledRows: readonly
     const badData = data.filter((id) => base.has(id));
     if (badData.length > 0) throw new KernelError('invalid-profile', `data rows include base rows: ${badData.join(', ')}`);
     const off = new Set<string>([...disabledRows, ...(composition.policy === 'personal-no-local-tools' ? localToolRows : []), ...composition.memberDisabledRows, ...[...data].toSorted()]);
-    return [...rows.filter((id) => !off.has(id)).map((id) => ({ id, disabled: false })), ...[...off].map((id) => ({ id, disabled: true })), instructionsEntry(profile), pluginWebServer()];
+    return [...rows.filter((id) => !off.has(id)).map((id) => ({ id, disabled: false })), ...[...off].map((id) => ({ id, disabled: true })), instructionsEntry(profile), ...pluginHostRows(profile, composition, base)];
   };
 }
 
@@ -329,7 +387,7 @@ export function authoringLayerFor(rows: readonly string[], disabledRows: readonl
       ...on.filter((id) => !off.has(id)).map((id): PatchEntry => (id === SKILL_FILESYSTEM_ROW ? { id, disabled: false, config: { customSkillDirs: [creatorSkillsDir] } } : { id, disabled: false })),
       ...[...off].map((id) => ({ id, disabled: true })),
       instructionsEntry(profile),
-      pluginWebServer(),
+      ...pluginHostRows(profile, composition, base),
     ];
   };
 }
@@ -389,9 +447,10 @@ export const PLUGIN_ROW_PACKAGES = [MCP_CLIENT_PACKAGE, '@deepseek-ai/dsh-skill-
  */
 export const LAYER_OWNED_CONFIG_ROWS = {
   baseline: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW],
-  personal: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW],
-  'personal-no-local-tools': ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW],
-  authoring: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW, SKILL_FILESYSTEM_ROW],
+  // Spec 051 revision 2026-11-29: the config-editor provider's row carries the gateway address (deployment-dependent).
+  personal: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW, PLUGIN_CONFIG_EDITOR_ROW.id],
+  'personal-no-local-tools': ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW, PLUGIN_CONFIG_EDITOR_ROW.id],
+  authoring: ['llm-pi-ai', 'acp', INSTRUCTIONS_ROW, SKILL_FILESYSTEM_ROW, PLUGIN_CONFIG_EDITOR_ROW.id],
 } as const;
 
 const REGISTRY = /^http:\/\/127\.0\.0\.1:18082\/$/;
@@ -421,6 +480,8 @@ export const v0_2_2: DshDialect = {
     authoringComposition: true,
     // Spec 052: ACP `session/prompt` image blocks (dsh-acp `promptCapabilities.image`; contract: prompt-images).
     promptImages: true,
+    // Spec 051 revision 2026-11-29: Guling's config-editor provider row (plugin-settings.contract.test.ts).
+    pluginSettings: true,
   },
   // Spec 036 T001 E1(a) / (c): DSH merges the chain into one message widest first with this notice, and drops whole
   // levels broadest first when over budget. Pinned by instructions.contract.test.ts.
