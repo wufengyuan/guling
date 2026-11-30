@@ -3,7 +3,7 @@
 // instance, hands out the reviewed module (from the instance's current-generation archive, read in the intake host's
 // read-file sandbox: the server never unpacks), audits each open, and forwards the module's HTTP calls to the kernel's
 // web server inside the member's own sandbox through the host's app tunnel. No dependency on @deepseek-ai/* or apps.
-import type { AuditSink } from './audit.ts';
+import { canonicalJson, type AuditSink } from './audit.ts';
 import type { Principal } from './authz.ts';
 import { DomainError } from './errors.ts';
 import type { PluginSettingsFacet } from '@guling/kernel-port';
@@ -421,7 +421,8 @@ export class PluginAppService {
         continue;
       }
       const before = (await this.d.settings!.list(s.tenantId, s.memberId, [row.packageName])).find((x) => x.rowId === row.rowId)?.config ?? {};
-      const keys = [...new Set([...Object.keys(before), ...Object.keys(v.config)])].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(v.config[k])).toSorted();
+      // Key order is not a change: the stored jsonb comes back with its keys reordered (2026-11-30).
+      const keys = [...new Set([...Object.keys(before), ...Object.keys(v.config)])].filter((k) => canonicalJson(before[k]) !== canonicalJson(v.config[k])).toSorted();
       if (keys.length === 0) continue;
       // Security review M1: every stored change is audited (changed key names, never values) before it is stored; an
       // audit failure stores nothing (the instance keeps the values until it restarts).

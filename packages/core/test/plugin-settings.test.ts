@@ -110,6 +110,11 @@ describe('REQ-PLG-001 插件请求后读取实例记录的设置并按成员保�
     await post(same.svc, '/medical-anonymizer/saveDefaults');
     await settle();
     expect([same.stored, same.audits]).toEqual([[], []]);
+    // 2026-11-30 (test server): jsonb reorders object keys; a nested object differing only in key order is unchanged.
+    const reordered = rig({ rows: [{ id: 'medical-anonymizer', name: 'dsh-medical-anonymizer', config: { model: 'm1', identifierPolicy: { phone: 'mask', idCard: 'drop' } } }] }, { before: { identifierPolicy: { idCard: 'drop', phone: 'mask' }, model: 'm1' } });
+    await post(reordered.svc, '/medical-anonymizer/saveDefaults');
+    await settle();
+    expect([reordered.stored, reordered.audits]).toEqual([[], []]);
     const down = rig({ rows: [{ id: 'medical-anonymizer', name: 'dsh-medical-anonymizer', config: { model: 'm2' } }] }, { auditFails: true });
     await post(down.svc, '/medical-anonymizer/saveDefaults');
     await settle();
