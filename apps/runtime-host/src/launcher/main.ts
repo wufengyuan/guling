@@ -6,7 +6,7 @@
 // every data tmpfs unmounted and the launcher exits with 70 so the container restarts empty.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, constants, existsSync, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statfsSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statfsSync, writeFileSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import {
@@ -15,6 +15,7 @@ import {
 import { suiteFromEnv, type CryptoSuite } from '@guling/crypto';
 import { LauncherError, parseLauncherRequest, type LauncherEvent } from '../launcher-protocol.ts';
 import { HOST_UID, Launcher, type LauncherSys, type PrepShape } from './launcher.ts';
+import { handOverPlan } from './paths.ts';
 
 const env = process.env;
 const log = (e: Record<string, unknown>) => console.log(JSON.stringify({ ts: new Date().toISOString(), src: 'launcher', ...e }));
@@ -82,6 +83,10 @@ const sys: LauncherSys = {
   chownDir: (path, uid, mode) => {
     const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
+      // 2026-11-30: without CAP_FOWNER a directory already handed over cannot be chmod-ed again (EPERM) — keep it as is.
+      const plan = handOverPlan(fstatSync(fd), uid, mode);
+      if (plan === 'keep') return;
+      if (plan === 'refuse') throw new LauncherError('internal', 'directory owned by another user');
       fchmodSync(fd, mode);
       fchownSync(fd, uid, uid);
     } finally {

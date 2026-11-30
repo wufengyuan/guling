@@ -6,6 +6,7 @@ import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join } from 'node:path';
 import { LauncherError } from '../src/launcher-protocol.ts';
 import { safeRemove } from '../src/launcher/fsops.ts';
+import { handOverPlan } from '../src/launcher/paths.ts';
 import type { LauncherSys } from '../src/launcher/launcher.ts';
 import { launcherRig, M, M2, params, S, T, type Rig } from './launcher-fixture.ts';
 
@@ -147,5 +148,16 @@ describe('工作区持久化（原型期 2026-11-29）', () => {
     r.launcher.pin(T);
     await r.launcher.create(params());
     expect(r.calls.binds).toEqual([]);
+  });
+});
+
+// 2026-11-30 (test server): the host has no CAP_FOWNER, so handing the same keep leaf over again after a restart failed
+// with EPERM (fchmod on a directory the sandbox user already owns) and every personal instance start was refused.
+describe('工作区持久卷：再次交出已交给沙箱用户的目录（2026-11-30）', () => {
+  it('已归沙箱用户且权限正确的目录保持不动；仍归 root 的照常交出；归其他用户的拒绝', () => {
+    expect(handOverPlan({ uid: 65534, mode: 0o40700 }, 65534, 0o700)).toBe('keep');
+    expect(handOverPlan({ uid: 0, mode: 0o40711 }, 65534, 0o700)).toBe('apply');
+    expect(handOverPlan({ uid: 65534, mode: 0o40755 }, 65534, 0o700)).toBe('refuse');
+    expect(handOverPlan({ uid: 1000, mode: 0o40700 }, 65534, 0o700)).toBe('refuse');
   });
 });

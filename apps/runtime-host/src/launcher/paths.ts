@@ -16,6 +16,17 @@ function lstatOrUndefined(p: string): Stats | undefined {
   }
 }
 
+/**
+ * Handing a directory over (chownDir): what to do given its current owner and mode. The host runs without CAP_FOWNER, so
+ * it can change only a directory it still owns (root); one already handed to `uid` with `mode` (a persistent workspace
+ * leaf bound again after a host restart, 2026-11-30) is left as is; anything else is refused rather than half-changed.
+ */
+export function handOverPlan(st: { uid: number; mode: number }, uid: number, mode: number): 'apply' | 'keep' | 'refuse' {
+  if (st.uid === uid && (st.mode & 0o7777) === mode) return 'keep';
+  if (st.uid === 0) return 'apply';
+  return 'refuse';
+}
+
 /** Ensures `root/segments…` exists as real directories (created with `mode`), refusing links and non-directories. */
 export function ensureDirChain(root: string, segments: readonly string[], mode = 0o755): string {
   const r = lstatOrUndefined(root);
