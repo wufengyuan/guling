@@ -131,6 +131,7 @@ export class KernelPermissionService {
   private readonly overdueSource: { overdue(limit: number): Promise<{ tenantId: string; id: string }[]> } | undefined;
   private readonly trials = new Map<string, TrialRequest>();
   private readonly hmac: TenantHmac;
+  private readonly toolFreeSession: ((tenantId: string, sessionId: string) => Promise<boolean>) | undefined;
 
   constructor(deps: {
     store: ApprovalStore;
@@ -152,7 +153,10 @@ export class KernelPermissionService {
     /** Sensitive-data detection for instance-reported text shown in the session (spec 043 security review L5; absent: everything is a hit). */
     sensitive?: (text: string) => boolean;
     log?: (e: Record<string, unknown>) => void;
+    /** Spec 057 P0-3 (security review H1): activity summary sessions — every request is rejected (lookup failure too). */
+    toolFreeSession?: (tenantId: string, sessionId: string) => Promise<boolean>;
   }) {
+    this.toolFreeSession = deps.toolFreeSession;
     this.sensitive = deps.sensitive ?? (() => true);
     const t = deps.timeoutSeconds ?? 600;
     if (!Number.isInteger(t) || t < 60 || t > 3600) throw new Error('APPROVAL_TIMEOUT_KERNEL_PERMISSION_S must be 60–3600');
@@ -170,6 +174,11 @@ export class KernelPermissionService {
 
   /** The driver's permission handler for one personal-instance session. Never throws: anything unexpected rejects. */
   async handle(target: PermissionTarget, request: KernelPermissionRequest, tools: PermissionTools, signal: AbortSignal): Promise<PermissionDecision> {
+    // Spec 057 P0-3: a session opened for an activity summary runs no tool (nothing is asked of the secretary).
+    if (this.toolFreeSession !== undefined && (await this.toolFreeSession(target.tenantId, target.sessionId).catch(() => true))) {
+      await this.append(target.tenantId, target.sessionId, 'permission.decided', { result: 'reject', by: 'rule:activity-summary' }).catch(() => undefined);
+      return 'reject';
+    }
     // Spec 021 T024 (A4): the kernel's in-process SHA-256 becomes a tenant HMAC at this boundary; the raw value is never
     // stored, logged or audited. No HMAC → reject (fail closed), with nothing written.
     let input: { mac: Buffer; version: number };

@@ -38,3 +38,4 @@ export { PgKbAgentSearch } from './knowledge-agent.ts';
 export { PgMemoryStore, type PgMemoryRecord } from './memory.ts';
 export { PgEvaluationStore, PgFeedbackStore } from './evaluation.ts';
 export { PgArtifactStore } from './artifacts.ts';
+export { PgActivityStore, PgToolFreeSessions } from './activities.ts';

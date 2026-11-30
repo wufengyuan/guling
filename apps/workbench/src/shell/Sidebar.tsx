@@ -41,6 +41,9 @@ export interface SidebarProps {
   /** Spec 057: an item under the spaces section (任务历史) and the section's label (空间). */
   afterSpaces?: ReactNode;
   spacesLabel?: string;
+  /** Spec 057 P0-3: the space's collaboration view (passed to the space tree). */
+  onSpaceHome?: (id: string) => void;
+  spaceHomeId?: string;
 }
 
 function NavItem({ icon, label, active, onClick, testId, extra }: { icon: ReactNode; label: string; active?: boolean; onClick(): void; testId?: string; extra?: ReactNode }) {
@@ -133,7 +136,7 @@ export function Sidebar(p: SidebarProps) {
       {search !== undefined ? <Input size="small" autoFocus allowClear placeholder={S.searchSessions} value={search} onChange={(e) => setSearch(e.target.value)} style={{ margin: '0 4px 6px', width: 'calc(100% - 8px)' }} aria-label={S.searchSessions} /> : null}
       <div className="gl-side-scroll">
         {/* Spec 057: grouped by kind (机构 / 科室 / 团队), 「新建空间」 when the tenant allows team spaces. */}
-        <SpaceTree me={p.me} spaceId={p.spaceId} sessions={p.sessions} selectedSessionId={p.selectedSessionId} now={p.now} filter={search} onSpace={p.onSpace} onSession={p.onSession} onCloseSession={p.onCloseSession} />
+        <SpaceTree me={p.me} spaceId={p.spaceId} sessions={p.sessions} selectedSessionId={p.selectedSessionId} now={p.now} filter={search} onSpace={p.onSpace} onSession={p.onSession} onCloseSession={p.onCloseSession} {...(p.onSpaceHome === undefined ? {} : { onSpaceHome: p.onSpaceHome })} {...(p.spaceHomeId === undefined ? {} : { spaceHomeId: p.spaceHomeId })} />
       </div>
       {p.afterSpaces}
       <div className="gl-side-bottom">

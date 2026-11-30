@@ -781,7 +781,12 @@ export class SessionService {
     }
   }
 
-  async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string; pluginDraftIds?: string[] }): Promise<SessionRecord> {
+  /**
+   * Spec 057 P0-3 (`spaceDefaults`): the session uses the space's default model and preset only — never the member's own
+   * default preset or model (which may be a personal provider); used for activity summaries, whose input is other members'
+   * messages.
+   */
+  async create(p: Principal, input: { spaceId: string; purpose: Purpose; preset?: string; presetDraftId?: string; pluginDraftIds?: string[]; spaceDefaults?: boolean }): Promise<SessionRecord> {
     if (!PURPOSES.includes(input.purpose)) throw new DomainError('invalid', '用途不正确');
     if (input.presetDraftId !== undefined && input.preset !== undefined && input.preset !== 'default') throw new DomainError('invalid', 'preset 与草稿只能选其一');
     // Spec 038: plugin drafts make a trial session; never combined with a published preset (trial pool only).
@@ -792,7 +797,7 @@ export class SessionService {
     // Spec 055: no preset and no draft named — the member's default space preset, resolved once; when it no longer resolves
     // (retired, unavailable, blocked) the session starts with the plain default and the fallback is logged.
     let defaultPlan: { plan: PresetSessionPlan | undefined } | undefined;
-    if (input.preset === undefined && input.presetDraftId === undefined && !pluginTrial && this.presets !== undefined && this.config.memberDefaultPreset !== undefined) {
+    if (input.preset === undefined && input.presetDraftId === undefined && !pluginTrial && input.spaceDefaults !== true && this.presets !== undefined && this.config.memberDefaultPreset !== undefined) {
       const chosen = await this.config.memberDefaultPreset(p.tenantId, p.memberId, input.spaceId).catch(() => undefined);
       if (chosen !== undefined) {
         try {
@@ -852,7 +857,7 @@ export class SessionService {
       if (personalCfg !== undefined) workingDirectory = `${workingDirectory}/${input.purpose}`;
     }
     // Spec 054: the member's default model (capabilities only: a kernel without per-session models keeps the space default).
-    if (model === undefined && plan?.content.routes.orchestrator === undefined && this.config.memberDefaultModel !== undefined && this.kernels.resolve(kernelVersion)?.adapter.capabilities.perSessionModel === true) {
+    if (model === undefined && plan?.content.routes.orchestrator === undefined && input.spaceDefaults !== true && this.config.memberDefaultModel !== undefined && this.kernels.resolve(kernelVersion)?.adapter.capabilities.perSessionModel === true) {
       const chosen = await this.config.memberDefaultModel(p.tenantId, p.memberId, profile.modelGateway.models.map((m) => m.id)).catch(() => undefined);
       if (chosen !== undefined && chosen !== profile.modelGateway.defaultModel) model = chosen;
     }

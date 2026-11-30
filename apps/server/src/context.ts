@@ -92,6 +92,8 @@ export interface ServerDeps {
   evaluation?: import('@guling/core').EvaluationService;
   feedback?: import('@guling/core').FeedbackService;
   artifacts?: import('@guling/core').ArtifactService;
+  /** Spec 057 P0-3: space activities and group chat (absent → 503 `activities-unavailable`). */
+  activities?: import('@guling/core').ActivityService;
   credentials: CredentialService;
   instructions: InstructionService;
   audit: AuditSink;

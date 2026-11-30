@@ -5,8 +5,11 @@
 // - spaces: 演示医院 (institution), 心内科 (department bound to 心内科, under 演示医院), 演示内科 classified as the
 //   department of 内科 (under 演示医院);
 // - the tenant switch for member-created team spaces turned ON in the demo tenant (default off elsewhere), and the doctor's
-//   team space 心衰随访小组 under 心内科, created through the member route.
+//   team space 心衰随访小组 under 心内科, created through the member route;
+// - spec 057 P0-3: one MDT activity in 心内科 (demo-seed-activities.ts).
 // Synthetic names only; no patient data.
+import { seedActivityDemo } from './demo-seed-activities.ts';
+
 type Call = (method: string, path: string, body?: unknown) => Promise<Response>;
 
 interface Unit {
@@ -91,4 +94,6 @@ export async function seedHospitalDemo(admin: Call, doctor: Call, ids: { doctor:
     await ok(await doctor('POST', '/api/spaces', { name: TEAM_SPACE, parentId: cardio }), `团队空间 ${TEAM_SPACE}`);
   }
   log(`医院版演示：组织架构 ${units.length} 个单元；空间 ${HOSPITAL_SPACE} › ${DEPT_SPACE} › ${TEAM_SPACE}（doctor 自建），演示内科归入内科；本租户已允许成员自建团队空间`);
+  // Spec 057 P0-3: one MDT activity in 心内科 (never fatal: the org demo above stays).
+  await seedActivityDemo(admin, doctor, { space: cardio, doctor: ids.doctor, admin: ids.admin }, log).catch((error: unknown) => log(`活动演示未就绪：${(error as Error).message}`));
 }

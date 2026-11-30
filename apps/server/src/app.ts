@@ -29,6 +29,7 @@ import { artifactHandlers } from './handlers/artifacts.ts';
 import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
 import { organizationHandlers } from './handlers/organization.ts';
+import { activityHandlers } from './handlers/activities.ts';
 
 export { SESSION_COOKIE, oidcStateCookie, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
 
@@ -171,6 +172,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   registerOpenApi(app, loadOpenApi('artifacts'), artifactHandlers(deps), authenticate);
   // Spec 057 P0: org structure and space hierarchy (team spaces).
   registerOpenApi(app, loadOpenApi('organization'), organizationHandlers(deps), authenticate);
+  // Spec 057 P0-3: space activities and group chat (step 1).
+  registerOpenApi(app, loadOpenApi('space-activities'), activityHandlers(deps), authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

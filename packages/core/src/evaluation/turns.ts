@@ -4,7 +4,7 @@
 // `turn.failed` close it, and a session's terminal event closes every turn.
 import { DomainError } from '../errors.ts';
 import type { Principal } from '../authz.ts';
-import type { SessionRecord, StoredEvent } from '../sessions.ts';
+import type { Purpose, SessionRecord, StoredEvent } from '../sessions.ts';
 
 export interface TurnReply {
   /** The `user.message` event with this seq exists. */
@@ -60,7 +60,8 @@ export function replyOfTurn(events: readonly StoredEvent[], seq: number): TurnRe
 
 /** The caller's own session and its events (the session service decides who may read a session: its owner only). */
 export interface SessionTurnSource {
-  session(p: Principal, sessionId: string): Promise<{ id: string; spaceId: string; memberId: string; model: string | null }>;
+  /** `purpose` (spec 057 P0-3: shares must match the activity's purpose) — absent from sources that do not know it. */
+  session(p: Principal, sessionId: string): Promise<{ id: string; spaceId: string; memberId: string; model: string | null; purpose?: Purpose }>;
   events(tenantId: string, sessionId: string): Promise<StoredEvent[]>;
 }
 
@@ -75,7 +76,7 @@ export function sessionTurnSource(sessions: {
   return {
     session: async (p, sessionId) => {
       const s = await sessions.get(p, sessionId);
-      return { id: s.id, spaceId: s.spaceId, memberId: s.memberId, model: s.model ?? null };
+      return { id: s.id, spaceId: s.spaceId, memberId: s.memberId, model: s.model ?? null, purpose: s.purpose };
     },
     events: async (tenantId, sessionId) => {
       const out: StoredEvent[] = [];

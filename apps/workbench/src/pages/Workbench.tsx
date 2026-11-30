@@ -49,6 +49,7 @@ import { HospitalPageView } from '../shell/HospitalPages.tsx';
 import { TopBar } from '../shell/TopBar.tsx';
 import { MAIN_MIN, PANEL_DEFAULT, PANEL_MIN, Splitter, usePanelWidth } from '../shell/Splitter.tsx';
 import { displayTitle } from '../text/sessionTitle.ts';
+import { SpaceWorkspace } from '../space/SpaceWorkspace.tsx';
 
 /** Spec 044 AC15: the session page's data evidence comes only from the data gateway's audit (evidence endpoint). */
 const DATA_EVIDENCE = gatewayEvidence((sessionId, toolCallId) => dataGateway.evidence(sessionId, toolCallId));
@@ -563,6 +564,12 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       onSpace={(id) => void switchSpace(id)}
       onSession={openSession}
       onCloseSession={(id) => void closeSession(id)}
+      onSpaceHome={(id) => {
+        if (id !== spaceId) void switchSpace(id);
+        go({ view: 'space', spaceId: id });
+        setRightOpen(false);
+      }}
+      {...(route.view === 'space' ? { spaceHomeId: route.spaceId } : {})}
       {...(hospital
         ? {
             spacesLabel: '空间',
@@ -656,6 +663,9 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
         onCloseSession={(id) => void closeSession(id)}
       />
     );
+  } else if (route.view === 'space') {
+    // Spec 057 P0-3: the space's collaboration view (the server decides whether the member may see it).
+    main = <SpaceWorkspace key={route.spaceId} me={me} spaceId={route.spaceId} sessions={sessions.data ?? []} onOpenSession={openSession} onLibrary={() => go({ view: 'hospital', page: 'library' })} />;
   } else if (route.view === 'automation') {
     main = (
       <div style={{ display: 'grid', placeItems: 'center', flex: 1 }} data-testid="automation-page">
@@ -811,7 +821,7 @@ export function Workbench({ me: initialMe, onLogout }: { me: Me; onLogout(): voi
       <div className="gl-app">
         {sidebar}
         <main className="gl-main">
-          {route.view === 'plugins' || route.view === 'plugin' || route.view === 'automation' || route.view === 'hospital' || view === 'factory' ? (
+          {route.view === 'plugins' || route.view === 'plugin' || route.view === 'automation' || route.view === 'hospital' || route.view === 'space' || view === 'factory' ? (
             <div className="gl-head" style={{ paddingTop: 8 }}>
               <span style={{ flex: 1 }} />
               {panelToggle}

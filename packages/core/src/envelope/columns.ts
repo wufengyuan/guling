@@ -59,6 +59,13 @@ export function encryptedColumn(table: string, column: string): EncryptedColumn 
  */
 export const SESSION_IMAGE_DATA: EncryptedColumn = col('session_images', 'data', 'bytes', 5 * 1024 * 1024, 'session', 'id', true);
 
+/**
+ * Spec 057 P0-3: activity group messages (migration 0073), encrypted from the first write like SESSION_IMAGE_DATA.
+ * Tenant key (an activity's messages are read by several members, not one session), row key = the message id, ≤ 200 000
+ * bytes of UTF-8 (the service bounds the text in characters first).
+ */
+export const ACTIVITY_MESSAGE_BODY: EncryptedColumn = col('activity_messages', 'body', 'text', 200_000, 'tenant', 'id', true);
+
 /** Canonical row keys bound into the AAD (lowercase uuid; seq in decimal without leading zeros; handle first). */
 export const rowKeys = {
   id: (id: string) => id.toLowerCase(),

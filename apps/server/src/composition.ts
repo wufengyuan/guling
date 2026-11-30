@@ -100,7 +100,7 @@ import {
   DataPluginService,
   type DataInstall,
   type DataRunnerControl,
-  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge, MemoryService, EvaluationService, FeedbackService, ArtifactService, sessionTurnSource } from '@guling/core';
+  dataPlugins, InstallsAdmin, refPackage, ConsoleGovernanceService, knowledge, MemoryService, EvaluationService, FeedbackService, ArtifactService, ActivityService, sessionTurnSource } from '@guling/core';
 import { CheckpointKeyring, mintModelTokenV3, mintModelTokenV4, type Sm2PublicKey, serviceTokenSignerFromPem, servicePublicPem, type ServiceTokenSigner, sealPackage, suiteFromEnv, verifiersFor, type CryptoSuite, type RetiredKeys } from '@guling/crypto';
 import {
   Database,
@@ -161,6 +161,7 @@ import {
   PgEvaluationStore,
   PgFeedbackStore,
   PgArtifactStore,
+  PgActivityStore,
   PgRowDisableRepository,
   PgMarketAdmission,
   PgSessionDataMounts,
@@ -1023,7 +1024,9 @@ export function composeServices(
     kernelPermissions: { decide: (record, memberId, action) => kernelPermissions.decide(record, memberId, action) },
   });
   // Spec 040 AC10: native permission requests of personal instances become `kernel-permission` to-dos.
-  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, hmac: envelope.hmac, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log });
+  // Spec 057 P0-3: activities (message bodies sealed with the tenant column key); summary sessions run no tool (review H1).
+  const activityStore = new PgActivityStore(db, columns);
+  const kernelPermissions: KernelPermissionService = new KernelPermissionService({ store: approvalStore, audit, hmac: envelope.hmac, tx, timeoutSeconds: runtime.personal?.kernelPermissionTimeoutS ?? 600, overdueSource: new PgKernelPermissionOverdueSource(db), appendEvent: (t, sid, type, payload) => sessions.events.append(t, sid, type, payload), sensitive: (text) => intakeWorker?.isSensitive(text) ?? true, log, toolFreeSession: (t, sid) => activityStore.isSummarySession(t, sid) });
   // Spec 024: executors — only in the executor pool (createExecutor answers 503 without an executor host).
   const modelCatalog = new PgModelCatalogStore(db);
   const executorBackends = serverModelBackends(process.env, (f) => readFileSync(f, 'utf8')) ?? new Map<string, { egress: boolean; auth?: 'none' | 'tenant' | 'platform'; imageInput?: boolean }>();
@@ -1572,6 +1575,12 @@ export function composeServices(
   });
   const feedback = new FeedbackService({ store: new PgFeedbackStore(db), turns: turnSource, audit, tx });
   const artifacts = new ArtifactService({ store: new PgArtifactStore(db), turns: turnSource, audit, tx });
+  // Spec 057 P0-3: activity messages are sealed with the tenant column key; shares and summaries read turns from the stored
+  // events; a summary is an ordinary turn in a new session of the secretary's own (no new model path).
+  const activities = new ActivityService({
+    store: activityStore, turns: turnSource, sessions, audit, tx,
+    canEnter: (p, s) => tenancy.assertCanEnterSpace(p, s).then(() => true, () => false),
+  });
   sessions.attachListFilter((t, m) => evaluation.hiddenSessions(t, m));
   const installsAdmin = new InstallsAdmin({ repo: new PgAdminInstallsRepository(db), market: marketRepo, tx });
   // Spec 056 package A: the console's governance overview — read-only compositions of the services above; the profile
@@ -1641,6 +1650,7 @@ export function composeServices(
       evaluation,
       feedback,
       artifacts,
+      activities,
       memory: new MemoryService({ store: memoryStore, audit, tx, hmac: envelope.hmac, spaceInTenant: async (tenantId, spaceId) => (await tenancy.spacesOf(tenantId)).some((s) => s.id === spaceId) }),
       ...(pluginApps === undefined ? {} : { pluginApps }),
       kernelPermissions,

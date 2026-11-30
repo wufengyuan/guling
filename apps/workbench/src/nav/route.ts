@@ -8,7 +8,9 @@ export type Route =
   | { view: 'console'; page?: string }
   | { view: 'factory' }
   // Spec 057: the hospital navigation's own pages (placeholders until their plugins and specs land).
-  | { view: 'hospital'; page: HospitalPage };
+  | { view: 'hospital'; page: HospitalPage }
+  // Spec 057 P0-3: a space's collaboration view (activities and group chat).
+  | { view: 'space'; spaceId: string };
 
 export const HOSPITAL_PAGES = ['patients', 'bookmarks', 'library', 'history', 'agents', 'mdt', 'cockpit'] as const;
 export type HospitalPage = (typeof HOSPITAL_PAGES)[number];
@@ -27,6 +29,8 @@ export function parseRoute(hash: string): Route {
   if (h === '/automation') return { view: 'automation' };
   const hp = /^\/h\/([a-z]+)$/.exec(h);
   if (hp && (HOSPITAL_PAGES as readonly string[]).includes(hp[1]!)) return { view: 'hospital', page: hp[1] as HospitalPage };
+  const sp = /^\/space\/([^/]+)$/.exec(h);
+  if (sp && ID.test(sp[1]!)) return { view: 'space', spaceId: sp[1]! };
   const s = /^\/s\/([^/]+)$/.exec(h);
   if (s && ID.test(s[1]!)) return { view: 'chat', session: s[1]! };
   if (h === '/plugins' || h === '/plugins/installed') return { view: 'plugins', tab: 'installed' };
@@ -54,5 +58,7 @@ export function formatRoute(r: Route): string {
       return '#/factory';
     case 'hospital':
       return `#/h/${r.page}`;
+    case 'space':
+      return `#/space/${r.spaceId}`;
   }
 }

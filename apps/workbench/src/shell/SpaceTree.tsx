@@ -26,6 +26,10 @@ export interface SpaceTreeProps {
   onSpace(id: string): void;
   onSession(id: string): void;
   onCloseSession(id: string): void;
+  /** Spec 057 P0-3: opens the space's collaboration view (activities and group chat); the item shows when given. */
+  onSpaceHome?: (id: string) => void;
+  /** The space whose collaboration view is open (highlighted). */
+  spaceHomeId?: string;
 }
 
 /** Groups in display order; empty groups are left out. Pure (tested). */
@@ -94,6 +98,11 @@ export function SpaceTree(p: SpaceTreeProps) {
             </Tooltip>
           ) : null}
         </button>
+        {open && p.onSpaceHome !== undefined ? (
+          <button type="button" className={`gl-nav gl-space-home${p.spaceHomeId === sp.id ? ' is-active' : ''}`} onClick={() => p.onSpaceHome!(sp.id)} data-testid="space-home" aria-current={p.spaceHomeId === sp.id ? 'page' : undefined}>
+            <span>活动与群聊</span>
+          </button>
+        ) : null}
         {open ? <SessionList sessions={p.sessions} spaceId={sp.id} selectedId={p.selectedSessionId} onSelect={p.onSession} onClose={p.onCloseSession} defaultPurpose={sp.defaultPurpose} {...(p.filter === undefined ? {} : { filter: p.filter })} /> : null}
       </div>
     );

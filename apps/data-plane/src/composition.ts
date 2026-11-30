@@ -20,6 +20,7 @@ import { CachedHostRegistry, ValkeyNonceStore, type PersonalListenerConfig } fro
 import { mcpRpc } from './rpc.ts';
 import { ServerGateway } from './server-gateway.ts';
 import { PgDataMountSource } from '@guling/db';
+import { PgToolFreeSessions } from '@guling/db';
 import type { DataGatewayConfig, DgateConfig } from './data-config.ts';
 import { DataRunnerClient } from './data-runner-client.ts';
 import { DgateClient, replicaIdOf, ValkeyDenialThrottle, ValkeyRateLimiter } from './rate-limit.ts';
@@ -219,6 +220,7 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
   const inputGuard: InputGuard = overrides.guard ?? (reviewClient === undefined ? createRuleInputGuard({ internalDomains: config.internalDomains ?? [] }) : createSupervisedInputGuard({ rules: { internalDomains: config.internalDomains ?? [] }, review: reviewClient.review, deadlineMs: reviewDeadlineMs }));
   const sealService = new ExecutorSealService({ store: new PgExecutorSealStore(db), ledger: executorLedger, epoch: ledgerEpoch, guard: inputGuard, formats: compileFormats(config.identifierFormats ?? []), backends, audit, l3FreeTextToEgressParent: ACCESS_POLICY.l3FreeTextToEgressParent, log });
   // Spec 024 AC26: executors reach the data gateway on the production listener (same limits as personal sessions).
+  const toolFreeSessions = new PgToolFreeSessions(db);
   const busFor = (listener: ListenerClass, scoped = contextsFor(listener)) => new ToolBusService({
     ...((listener === 'personal' || listener === 'authoring' || listener === 'production') && rateLimiter !== undefined ? { rateLimiter, denialThrottle } : {}),
     ...((listener === 'personal' || listener === 'production') && dataGateway !== undefined ? { data: dataGateway } : {}),
@@ -226,6 +228,8 @@ export function composeDataPlane(config: DataPlaneConfig, log: (e: Record<string
     contexts: scoped,
     credentials,
     tenancy,
+    // Spec 057 P0-3 (security review H1): activity summary sessions call no tool.
+    toolFreeSession: (tenantId: string, sessionId: string) => toolFreeSessions.isToolFree(tenantId, sessionId),
     sessions: new PgDataPlaneSessionReader(db),
     configs: new PgSpaceConfigStore(db),
     catalog,

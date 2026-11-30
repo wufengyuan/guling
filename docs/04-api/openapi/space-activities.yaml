@@ -1,0 +1,581 @@
+openapi: 3.1.0
+info:
+  title: 古灵空间协作接口（活动与群聊，第一步）
+  version: 0.1.0
+  description: |
+    规格 057 P0-3（原型期，设计 D3，决定 5 第一步）。认证、错误结构与中文消息同 `internal.yaml`（HttpOnly Cookie `guling_session`；
+    错误统一为 `Error`）。单独成文件以免与其他规格对 `internal.yaml` 的改动交叉。
+
+    **活动**：属于一个空间，有 LEAD 与秘书长（类型 MDT / 质控 / 护理质量 / 其他）。任何状态正常的**正式空间成员**（临时授权不算）
+    可以发起活动：先选 LEAD 与秘书长，再勾选成员批量邀请；发起人自动成为成员。被邀请的人只能是本空间状态正常的正式成员
+    （否则 400 `activity-member-invalid`）。只有 LEAD 与秘书长能追加邀请与结束活动（403 `forbidden`）；结束后不能再发言或邀请
+    （409 `activity-closed`），记录仍可回放。
+
+    **可见**：只有活动成员、且仍是该空间正式成员（空间状态正常）的人能看到活动与消息；其他人一律 404（不暴露活动是否存在）。
+    空间级列表（成员、活动、收藏）对非正式成员 403。
+
+    **消息**：三类——`text` 成员发言（≤ 4000 字）；`share`「分享 AI 产出」：请求只带本人会话与轮次，内容由 server 从该会话已存的事件中
+    取出（会话须属于调用者、在活动所在空间且用途与活动一致——质控活动为质控审计，其他为临床——否则 404 / 400
+    `share-space-mismatch` / `share-purpose-mismatch`；该轮须已结束），**不接受客户端内容**；`summary`「古灵汇总」：只有秘书长能请求——
+    server 在秘书长**本人**的新会话（该空间的缺省模型与 Agent，不用成员自己的缺省模型；普通会话路径：个人实例、模型网关、出域规则
+    不变）中以最近的活动消息为输入发起一轮汇总（每条一行 JSON，疑似指令注入的内容被替换）；**该会话的任何工具调用一律拒绝**；只有
+    会话首条消息与 server 发出的提示词一致时，汇总才可由秘书长确认发回，内容同样由 server 从该会话事件中取出。消息正文按 L3 加密
+    存储；写入前经敏感标识检测（身份证号、手机号、病历号即 400 `sensitive-content`，只用合成数据）。消息只增不改；每人每活动每分钟
+    至多 20 条（429 `rate-limited`），每个活动至多 5000 条（409 `activity-full`）。
+
+    审计：`activity.created` / `members-invited` / `closed` / `message-posted` / `message-shared` / `summary-requested` /
+    `summary-published`（只记 id、空间、类型与来源会话，不记正文）；审计写入失败即拒绝（503 `audit-unavailable`）。
+
+    错误码：400 `invalid`、`sensitive-content`、`activity-member-invalid`、`share-space-mismatch`、`share-purpose-mismatch`；401 未登录；
+    403 `forbidden`；404 `not-found`；409 `activity-closed`、`activity-full`、`summary-not-ready`、`conflict`；429 `rate-limited`；
+    503 `audit-unavailable`、`activities-unavailable`、`crypto-unavailable`。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: activities
+    description: 空间活动与群聊（规格 057）
+paths:
+  /api/spaces/{spaceId}/people:
+    get:
+      operationId: listSpacePeople
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 空间成员（按组织架构分组显示、邀请候选）
+      description: 只对该空间状态正常的正式成员开放（其他 403）。含成员的科室与职称；状态停用的成员只显示、不能被邀请。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      responses:
+        '200':
+          description: 空间成员
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [people]
+                properties:
+                  people: { type: array, maxItems: 5000, items: { $ref: '#/components/schemas/SpacePerson' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/spaces/{spaceId}/activities:
+    get:
+      operationId: listActivities
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 本空间中我参加的活动（进行中在前）
+      description: 只对该空间状态正常的正式成员开放（其他 403）；只列出调用者是成员的活动，含我的角色、人数与是否收藏。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      responses:
+        '200':
+          description: 活动
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [activities]
+                properties:
+                  activities: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Activity' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createActivity
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 发起活动（先定 LEAD 与秘书长，再批量邀请）
+      description: LEAD、秘书长与受邀成员都须是本空间状态正常的正式成员；发起人自动加入。标题经敏感标识检测。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, kind, leadMemberId, secretaryMemberId]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 60 }
+                kind: { $ref: '#/components/schemas/Kind' }
+                leadMemberId: { type: string, format: uuid }
+                secretaryMemberId: { type: string, format: uuid }
+                memberIds: { type: array, maxItems: 200, items: { type: string, format: uuid } }
+      responses:
+        '201':
+          description: 已发起
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Activity' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/spaces/{spaceId}/activity-favorites:
+    get:
+      operationId: listActivityFavorites
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 我在本空间活动中收藏的消息
+      description: 只列出我仍是成员的活动中的消息（最多 100 条，新收藏的在前）。
+      parameters:
+        - $ref: '#/components/parameters/SpaceId'
+      responses:
+        '200':
+          description: 收藏的消息
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [messages]
+                properties:
+                  messages: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/Message' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}:
+    get:
+      operationId: getActivity
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 活动详情与成员（LEAD、秘书长置顶）
+      description: 只有活动成员（且仍是该空间正式成员）可见，其他人 404。第一次打开时记下加入时间。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '200':
+          description: 活动
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [activity, members]
+                properties:
+                  activity: { $ref: '#/components/schemas/Activity' }
+                  members: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ActivityMember' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/members:
+    post:
+      operationId: inviteActivityMembers
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 追加邀请成员（LEAD 或秘书长）
+      description: 只能邀请本空间状态正常的正式成员；活动已结束 409。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [memberIds]
+              properties:
+                memberIds: { type: array, minItems: 1, maxItems: 200, items: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 已邀请（已在活动中的成员不重复计入）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [added]
+                properties:
+                  added: { type: integer, minimum: 0 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/close:
+    post:
+      operationId: closeActivity
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 结束活动（LEAD 或秘书长；记录仍可回放）
+      description: 结束后不能再发言、分享或邀请；成员仍可回放记录。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '200':
+          description: 已结束
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Activity' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/messages:
+    get:
+      operationId: listActivityMessages
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 活动消息（按顺序号；轮询时带 after）
+      description: 只有活动成员可读（其他人 404）。正文由 server 解密后返回，客户端按纯文本 / 受限 Markdown 安全渲染。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+        - name: after
+          in: query
+          required: false
+          description: 只返回顺序号大于它的消息（缺省 0）；每次至多 200 条
+          schema: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      responses:
+        '200':
+          description: 消息（旧的在前）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [messages]
+                properties:
+                  messages: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Message' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postActivityMessage
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 在活动中发言
+      description: 正文经敏感标识检测后加密存储。审计写入失败即拒绝。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '201':
+          description: 已发出
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/shares:
+    post:
+      operationId: shareToActivity
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 分享 AI 产出（本人会话中的一轮回复）
+      description: 请求只带会话与轮次；内容由 server 从该会话事件中取出，不接受客户端内容。会话须属于调用者且在活动所在空间。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sessionId, seq]
+              properties:
+                sessionId: { type: string, format: uuid }
+                seq: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      responses:
+        '201':
+          description: 已分享
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/share-candidates:
+    get:
+      operationId: listShareCandidates
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 本人某个会话中可分享的回复（已结束的轮次，新的在前，最多 30 条）
+      description: 会话须属于调用者且在活动所在空间（否则 404 / 400 `share-space-mismatch`）。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+        - name: sessionId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 可分享的轮次（提问与回复的开头）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [turns]
+                properties:
+                  turns:
+                    type: array
+                    maxItems: 30
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [seq, prompt, preview]
+                      properties:
+                        seq: { type: integer, minimum: 1 }
+                        prompt: { type: string, maxLength: 120 }
+                        preview: { type: string, maxLength: 200 }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/summary:
+    get:
+      operationId: getActivitySummary
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 「请古灵汇总」的进度与结果（秘书长）
+      description: '`none` 未请求；`running` 汇总中；`failed` 该轮失败、会话已结束、首条消息不是汇总提示词，或会话中出现了工具调用（`reason: tools-used`）；`ready` 可确认发回（`text` 为汇总全文）。'
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '200':
+          description: 汇总状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Summary' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: requestActivitySummary
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 请古灵汇总（秘书长；在本人的新会话中发起一轮）
+      description: 新建秘书长本人在该空间的会话并发送汇总请求（普通会话路径：个人实例、模型网关与出域规则不变）；先记录并审计再发送。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '202':
+          description: 已发起（会话 id 可在工作台中打开）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sessionId]
+                properties:
+                  sessionId: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/summary/publish:
+    post:
+      operationId: publishActivitySummary
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 确认并发回古灵汇总（秘书长）
+      description: 内容由 server 从汇总会话的事件中取出；同一份汇总只能发回一次（409 `conflict`）。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '201':
+          description: 已发回
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/favorite:
+    put:
+      operationId: favoriteActivity
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 收藏活动（★）
+      description: 只对本人可见；重复收藏无副作用。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '204': { description: 已收藏 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: unfavoriteActivity
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 取消收藏活动
+      description: 未收藏时无副作用。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '204': { description: 已取消 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/activities/{activityId}/messages/{messageId}/favorite:
+    put:
+      operationId: favoriteActivityMessage
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 收藏消息（右栏「收藏内容」）
+      description: 消息须属于该活动；只对本人可见，重复收藏无副作用。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '204': { description: 已收藏 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: unfavoriteActivityMessage
+      x-req: [REQ-TEN-001]
+      x-authz: []
+      tags: [activities]
+      summary: 取消收藏消息
+      description: 未收藏时无副作用。
+      parameters:
+        - $ref: '#/components/parameters/ActivityId'
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '204': { description: 已取消 }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    SpaceId:
+      name: spaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ActivityId:
+      name: activityId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Kind: { type: string, enum: [mdt, qc, nursing, custom] }
+    Role: { type: string, enum: [lead, secretary, member] }
+    SpacePerson:
+      type: object
+      additionalProperties: false
+      required: [memberId, displayName, title, orgUnitId, orgUnitName, status]
+      properties:
+        memberId: { type: string, format: uuid }
+        displayName: { type: string }
+        title: { type: [string, 'null'], description: 职称 }
+        orgUnitId: { type: [string, 'null'], format: uuid }
+        orgUnitName: { type: [string, 'null'], description: 科室 / 组织单元名称 }
+        status: { type: string, enum: [active, disabled] }
+    Activity:
+      type: object
+      additionalProperties: false
+      required: [id, spaceId, title, kind, status, leadMemberId, secretaryMemberId, createdBy, createdAt, closedAt]
+      properties:
+        id: { type: string, format: uuid }
+        spaceId: { type: string, format: uuid }
+        title: { type: string }
+        kind: { $ref: '#/components/schemas/Kind' }
+        status: { type: string, enum: [open, closed] }
+        leadMemberId: { type: string, format: uuid }
+        secretaryMemberId: { type: string, format: uuid }
+        createdBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        closedAt: { type: [string, 'null'], format: date-time }
+        myRole: { $ref: '#/components/schemas/Role' }
+        memberCount: { type: integer, minimum: 0 }
+        favorite: { type: boolean, description: 我收藏了该活动 }
+    ActivityMember:
+      type: object
+      additionalProperties: false
+      required: [memberId, role, displayName, title, orgUnitName, invitedAt, joinedAt]
+      properties:
+        memberId: { type: string, format: uuid }
+        role: { $ref: '#/components/schemas/Role' }
+        displayName: { type: string }
+        title: { type: [string, 'null'] }
+        orgUnitName: { type: [string, 'null'] }
+        invitedAt: { type: string, format: date-time }
+        joinedAt: { type: [string, 'null'], format: date-time }
+    Message:
+      type: object
+      additionalProperties: false
+      required: [id, seq, activityId, authorId, authorName, kind, body, createdAt, favorite]
+      properties:
+        id: { type: string, format: uuid }
+        seq: { type: integer, minimum: 1 }
+        activityId: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        authorName: { type: string, description: 发言成员（古灵汇总为确认发回的秘书长） }
+        kind: { type: string, enum: [text, share, summary], description: 'text 发言；share 分享的 AI 产出；summary 古灵汇总' }
+        body: { type: string, description: 正文（纯文本 / 受限 Markdown，按安全方式渲染） }
+        createdAt: { type: string, format: date-time }
+        favorite: { type: boolean }
+        activityTitle: { type: string, description: 只在收藏列表中给出 }
+    Summary:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: { type: string, enum: [none, running, failed, ready] }
+        reason: { type: string, enum: [tools-used], description: 'failed 的原因：汇总会话中出现了工具调用（读到的内容可能进入草稿），不能发回' }
+        sessionId: { type: string, format: uuid, description: 汇总所在的本人会话 }
+        text: { type: string, description: 汇总全文（ready 时） }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
