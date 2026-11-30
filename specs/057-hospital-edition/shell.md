@@ -6,7 +6,7 @@ status: 已实现（原型期，2026-11-30）
 
 # 规格 057 · 医院版工作台外壳
 
-依据：`requirements-draft.md` 第 6 节 D7 与第 8 节决定 2、7（用户已批准全部建议）。本页只写外壳；组织架构与空间层级见同目录 spec.md / design.md（另一项工作）。
+依据：[spec.md](spec.md) 第 8 节决定 2、7 与 [design.md](design.md) D7（用户已批准全部建议；原 `requirements-draft.md` 已升格为 spec.md / design.md）。本页只写外壳；组织架构与空间层级见 design.md D1、D2。
 
 ## 决定（取最简单的做法）
 
