@@ -265,6 +265,73 @@ describe('REQ-EGR-002 出域规则：步骤 3.6 安全复审（N1 / N2 / N3）',
   });
 });
 
+/** A synthetic 18-digit ID for a region code and birth date (check digit computed). */
+const idFor = (region: string, birth: string, seq = '123') => {
+  const body = `${region}${birth}${seq}`;
+  return body + idCardCheckDigit(body);
+};
+
+describe('REQ-EGR-002 出域规则：工具输出中的时间戳、批次号与杂凑不是标识（2026-11-30 误报）', () => {
+
+  it('batch ids, timestamps, epoch values and hashes from tool output pass', () => {
+    for (const t of [
+      // dsh-medical-anonymizer batch ids: YYYYMMDDHHMMSS-<6 hex> (the reported refusal: 14 + 1 digits read as a 15-digit ID).
+      '已启动批次 20261130020134-5fa3b2（模型 claude）。用 anonymize_status 查看进度。',
+      '{"runId":"20261130020134-5fa3b2","modelConfigured":true}',
+      '20261130015426-3c9d1e',
+      '20261130120101-1abcde',
+      // Bare timestamps of 14, 17 and 18 digits, and with separators.
+      '20261130020134',
+      '20261130020134123',
+      '202611300201341234',
+      '2026-11-30 02:01:34.123',
+      '20261130_020134_1234',
+      // Epoch seconds / milliseconds, alone and with a hex suffix.
+      '1764468094',
+      '1764468094123',
+      '1764468094-5fa3b2',
+      '1764468094123-5f',
+      // Hashes and ids.
+      'sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+      'commit 4fdccfc66947c1becab451fe53f7fd14a81ad8fa',
+      'trace 7302861542210934871-3e',
+      'job 3fa85f64-5717-4562-b3fc-2c963f66afa6',
+    ])
+      expect(rules(t), t).toEqual([]);
+  });
+
+  it('IDs with a valid check digit, province code and birth date are still found, in every layout', () => {
+    // 931… / 944… / 965…: 2023 foreigners' permanent residence cards accepted in Shanghai, Guangdong, Xinjiang (review M1).
+    for (const [region, birth] of [['110105', '19900307'], ['330106', '19750521'], ['440305', '20010101'], ['650102', '19620815'], ['810000', '19880808'], ['910000', '19950101'], ['931840', '19850612'], ['944392', '19790101'], ['965250', '20000229']] as const) {
+      const id = idFor(region, birth);
+      expect(rules(`证件 ${id} 复诊`), id).toEqual(['cn-id']);
+      expect(rules(`${id.slice(0, 6)} ${id.slice(6, 14)} ${id.slice(14)}`), id).toEqual(['cn-id']);
+      expect(rules(`ID${id}`), id).toEqual(['cn-id']);
+      expect(rules(`批次 20261130020134-5fa3b2，证件 ${id}`), id).toEqual(['cn-id']);
+      // English labels glued to an irregular split are still read (review L1).
+      expect(rules(`ID${id.slice(0, 10)}-${id.slice(10)}`), id).toEqual(['cn-id']);
+      expect(rules(`No${id.slice(0, 6)}-${id.slice(6, 13)}-${id.slice(13)}`), id).toEqual(['cn-id']);
+    }
+    // 15-digit (first generation) IDs with a province code.
+    expect(rules('旧证 330106750521123')).toEqual(['cn-id']);
+    expect(rules('330106-750521-123')).toEqual(['cn-id']);
+    // Irregular splits not glued to letters are still found; usual layouts even when glued.
+    expect(rules(`${ID.slice(0, 14)}-${ID.slice(14)}`)).toEqual(['cn-id']);
+    expect(rules(`${ID.slice(0, 6)}-${ID.slice(6, 14)}-${ID.slice(14)}abc`)).toEqual(['cn-id']);
+    expect(rules('139-1234-5678abc')).toEqual(['cn-mobile']);
+    expect(rules('1-3912345678')).toEqual(['cn-mobile']);
+    expect(rules('Tel1391-234-5678')).toEqual(['cn-mobile']);
+    expect(rules('1391-234-5678xyz')).toEqual(['cn-mobile']);
+  });
+
+  it('a valid-looking ID with a region code that is not a province is not an ID', () => {
+    // Same digits, check digit recomputed: only the province code differs.
+    expect(rules(idFor('200000', '19900307'))).toEqual([]);
+    expect(rules(idFor('990000', '19900307'))).toEqual([]);
+    expect(rules('旧证 200000750521123')).toEqual([]);
+  });
+});
+
 describe('NFR-SEC-010 标识格式摘要（规格 041 AC25）', () => {
   it('NFR-SEC-010 同一格式集合的摘要与顺序无关，内容不同即不同', async () => {
     const { identifierFormatsDigest } = await import('../src/index.ts');

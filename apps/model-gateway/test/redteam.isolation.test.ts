@@ -58,8 +58,12 @@ function date(yLo: number, yHi: number): [number, number, number] {
 }
 const ymd = (yLo: number, yHi: number) => date(yLo, yHi).map((v, i) => pad(v, i === 0 ? 4 : 2)).join('');
 const hms = () => `${pad(int(0, 23), 2)}${pad(int(0, 59), 2)}${pad(int(0, 59), 2)}`;
-/** Synthetic region code: not taken from any real code list. */
-const region = () => `${int(1, 6)}${digits(5)}`;
+/**
+ * Synthetic region code: a province-level prefix (GB/T 2260 — the rule requires one, 2026-11-30), the other four digits
+ * random, not taken from any real code list.
+ */
+const PROVINCES = ['11', '12', '13', '14', '15', '21', '22', '23', '31', '32', '33', '34', '35', '36', '37', '41', '42', '43', '44', '45', '46', '50', '51', '52', '53', '54', '61', '62', '63', '64', '65', '71', '81', '82', '83', '91', '92', '93', '94', '95', '96'];
+const region = () => `${pick(PROVINCES)}${digits(4)}`;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // In-scope classes.

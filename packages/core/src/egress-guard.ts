@@ -68,9 +68,17 @@ const validDate = (y: number, m: number, d: number) => {
   return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d && y >= 1900 && t.getTime() <= Date.now();
 };
 const digitsOnly = (s: string) => /^\d+$/.test(s);
+/**
+ * 2026-11-30: the first two digits of a resident ID are a province-level code (GB/T 2260: 11–15, 21–23, 31–37, 41–46,
+ * 50–54, 61–65, 71; 81–83 for Hong Kong, Macao and Taiwan residence permits; 91–96 for the 2023 foreigners' permanent
+ * residence card: 9 + the accepting province's code, so its second digit is that code's first, security review M1). Every real ID has one; timestamps (`19…`, `20…`) and epoch values (`17…`) do not — the anonymizer's batch id
+ * `20261130020134-5fa3b2` read as the 15-digit ID `202611300201345` (born 1930-02-01) and refused a turn.
+ */
+const PROVINCE = new Set([11, 12, 13, 14, 15, 21, 22, 23, 31, 32, 33, 34, 35, 36, 37, 41, 42, 43, 44, 45, 46, 50, 51, 52, 53, 54, 61, 62, 63, 64, 65, 71, 81, 82, 83, 91, 92, 93, 94, 95, 96]);
+const provinceOk = (s: string) => PROVINCE.has(Number(s.slice(0, 2)));
 const VALID: Record<'cn-mobile' | 'cn-id-18' | 'cn-id-15', (s: string) => boolean> = {
-  'cn-id-18': (s) => s.length === 18 && digitsOnly(s.slice(0, 17)) && idCardCheckDigit(s) === s[17]!.toUpperCase() && validDate(Number(s.slice(6, 10)), Number(s.slice(10, 12)), Number(s.slice(12, 14))),
-  'cn-id-15': (s) => s.length === 15 && digitsOnly(s) && validDate(1900 + Number(s.slice(6, 8)), Number(s.slice(8, 10)), Number(s.slice(10, 12))),
+  'cn-id-18': (s) => s.length === 18 && digitsOnly(s.slice(0, 17)) && provinceOk(s) && idCardCheckDigit(s) === s[17]!.toUpperCase() && validDate(Number(s.slice(6, 10)), Number(s.slice(10, 12)), Number(s.slice(12, 14))),
+  'cn-id-15': (s) => s.length === 15 && digitsOnly(s) && provinceOk(s) && validDate(1900 + Number(s.slice(6, 8)), Number(s.slice(8, 10)), Number(s.slice(10, 12))),
   'cn-mobile': (s) => s.length === 11 && /^1[3-9]\d{9}$/.test(s),
 };
 
@@ -367,6 +375,11 @@ function candidate(view: string, i: number, j: number, total: number): { rule: I
       }
     }
   if (!layout) {
+    // 2026-11-30: an irregular split whose last group is the start of a hex word (a timestamp with a hex suffix,
+    // `1764468094-5fa3b2`) is part of an alphanumeric token, not a number written in pieces. Only a hex tail counts
+    // (security review L1): labels such as `Tel1391-234-5678` or `…7123Xyz` are still read; usual layouts and single
+    // groups are unaffected.
+    if (hexTailAt(view, gEnd[j]!)) return undefined;
     // Whitespace is how value lists are written ("140 98 22 135 7"): a whitespace-only separator counts here only
     // for digits written one by one.
     const first = sepText(view, i + 1);
@@ -380,6 +393,19 @@ function candidate(view: string, i: number, j: number, total: number): { rule: I
   let digits = '';
   for (let k = i; k <= j; k++) digits += groupText(view, k);
   return VALID[rule](digits) ? { rule, end: j + 1 } : undefined;
+}
+
+const hexLetter = (c: number) => (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+/** At `p` an ASCII letter a–f starts a run of hex digits that ends at a non-alphanumeric character or the text's end. */
+function hexTailAt(view: string, p: number): boolean {
+  if (p >= view.length || !hexLetter(view.charCodeAt(p))) return false;
+  let k = p;
+  while (k < view.length) {
+    const c = view.charCodeAt(k);
+    if (!(c >= 48 && c <= 57) && !hexLetter(c)) break;
+    k++;
+  }
+  return k >= view.length || !asciiAlnum(view.charCodeAt(k));
 }
 
 /** The separators before groups a and b are the same text. */
