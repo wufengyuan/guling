@@ -45,6 +45,8 @@ export const ACTIONS = [
   'audit.export',
   'tenant.retention.read',
   'tenant.retention.write',
+  // Spec 057: the tenant's workbench navigation style (display only).
+  'tenant.workbench.write',
   'model.list',
   'model.manage',
   'space.config.read',
@@ -156,6 +158,7 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
     case 'tenant.retention.read':
       return holdsTenantAdminRole(p) || isAuditor(p);
     case 'tenant.retention.write':
+    case 'tenant.workbench.write':
       return holdsTenantAdminRole(p);
     case 'model.list':
       // Space owners pick models for their spaces' routes.

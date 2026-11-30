@@ -269,6 +269,7 @@ export * from './market/revocation.ts';
 export * from './market/installs.ts';
 export * from './market/installs-admin.ts';
 export * from './workbench/tool-source.ts';
+export * from './workbench/tenant-shell.ts';
 // Spec 043: authoring (draft decision, workspace paths, service and ports).
 export * from './authoring/paths.ts';
 export * from './authoring/draft-decision.ts';

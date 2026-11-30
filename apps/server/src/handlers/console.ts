@@ -1,6 +1,6 @@
 // Admin console endpoints (spec 007). Structure is validated by the OpenAPI schemas; semantics live in core.
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
-import { authorize, cryptoSuiteInfo, type ForensicExportRequest, type ModelEntry, type ModelEntryView, type SpaceConfig, type VerifyMode } from '@guling/core';
+import { DomainError, authorize, cryptoSuiteInfo, type WorkbenchNav, type ForensicExportRequest, type ModelEntry, type ModelEntryView, type SpaceConfig, type VerifyMode } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
@@ -21,6 +21,10 @@ export function consoleHandlers(deps: ServerDeps): Record<string, Handler> {
     putSpaceConfig: async (req) => c.putSpaceConfig(requireCtx(req).principal, (req.params as { spaceId: string }).spaceId, req.body as { revision: number; config: SpaceConfig }),
     getTenantEgress: async (req) => ({ allowed: await c.getEgress(requireCtx(req).principal) }),
     setTenantEgress: async (req) => ({ allowed: await c.setEgress(requireCtx(req).principal, (req.body as { allowed: boolean }).allowed) }),
+    setTenantNavigation: async (req) => {
+      if (deps.tenantShell === undefined) throw new DomainError('unavailable', '工作台设置暂时不可用，请稍后再试');
+      return deps.tenantShell.setNav(requireCtx(req).principal, (req.body as { workbenchNav: WorkbenchNav }).workbenchNav);
+    },
     listModels: async (req) => (await c.listModels(requireCtx(req).principal)).map(modelDto),
     listModelBackends: async (req) => c.listModelBackends(requireCtx(req).principal),
     putModel: async (req) => {

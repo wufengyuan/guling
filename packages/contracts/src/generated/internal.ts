@@ -780,6 +780,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/tenant/navigation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description 设置本租户工作台的导航样式（租户管理员；规格 057）：standard = DSH 式侧栏（缺省），hospital = 「医院版导航」。 只影响界面排列，不参与权限、出域与数据范围判断。修改写入审计 `tenant.workbench-nav-changed`。当前值随 `GET /api/me` 的 `tenant` 返回。 只有租户管理员角色；平台管理员身份不授予（规格 048）。 */
+        put: operations["setTenantNavigation"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/kernels": {
         parameters: {
             query?: never;
@@ -2979,6 +2996,16 @@ export interface components {
             /** @description 部署声明该后端在域外 */
             egress: boolean;
         };
+        /**
+         * @description 工作台导航样式（standard = DSH 式，缺省；hospital = 医院版导航；规格 057）
+         * @enum {string}
+         */
+        WorkbenchNav: "standard" | "hospital";
+        TenantShell: {
+            /** @description 租户名称（顶栏在院区来自组织架构之前显示它） */
+            name: string;
+            workbenchNav: components["schemas"]["WorkbenchNav"];
+        };
         TenantEgress: {
             /** @description 是否允许出域（默认否） */
             allowed: boolean;
@@ -3302,6 +3329,8 @@ export interface components {
             member: components["schemas"]["Member"];
             tenantId: components["schemas"]["Id"];
             currentSpaceId: components["schemas"]["Id"] | null;
+            /** @description 租户名称与工作台导航样式（规格 057；读取失败时省略，工作台按 DSH 式布局） */
+            tenant?: components["schemas"]["TenantShell"];
             spaces: {
                 id: components["schemas"]["Id"];
                 name: string;
@@ -5215,6 +5244,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TenantEgress"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    setTenantNavigation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    workbenchNav: components["schemas"]["WorkbenchNav"];
+                };
+            };
+        };
+        responses: {
+            /** @description 已保存 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantShell"];
                 };
             };
             400: components["responses"]["Error"];

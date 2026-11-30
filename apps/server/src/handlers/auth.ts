@@ -25,7 +25,9 @@ async function spaceItem(deps: ServerDeps, p: Principal, s: { id: string; name: 
 async function meOf(deps: ServerDeps, p: Principal & { member: Member }, currentSpaceId: string | null) {
   const spaces = await deps.tenancy.mySpaces(p);
   const current = currentSpaceId !== null && spaces.some((s) => s.id === currentSpaceId) ? currentSpaceId : null;
-  return { member: memberDto(p.member), tenantId: p.tenantId, currentSpaceId: current, spaces: await Promise.all(spaces.map((s) => spaceItem(deps, p, s))) };
+  // Spec 057: the top bar and the navigation style; a read failure only drops the field (the workbench lays out DSH-style).
+  const tenant = await deps.tenantShell?.get(p).catch(() => undefined);
+  return { member: memberDto(p.member), tenantId: p.tenantId, currentSpaceId: current, ...(tenant === undefined ? {} : { tenant }), spaces: await Promise.all(spaces.map((s) => spaceItem(deps, p, s))) };
 }
 
 export function authHandlers(deps: ServerDeps, options: ServerOptions): Record<string, Handler> {

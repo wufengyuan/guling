@@ -1197,6 +1197,36 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/admin/tenant/navigation:
+    put:
+      operationId: setTenantNavigation
+      x-req: [REQ-CH-008]
+      x-authz: [tenant.workbench.write]
+      tags: [admin]
+      description: >-
+        设置本租户工作台的导航样式（租户管理员；规格 057）：standard = DSH 式侧栏（缺省），hospital = 「医院版导航」。
+        只影响界面排列，不参与权限、出域与数据范围判断。修改写入审计 `tenant.workbench-nav-changed`。当前值随 `GET /api/me` 的 `tenant` 返回。
+        只有租户管理员角色；平台管理员身份不授予（规格 048）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workbenchNav]
+              properties:
+                workbenchNav: { $ref: '#/components/schemas/WorkbenchNav' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantShell' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/admin/kernels:
     get:
       operationId: listKernels
@@ -4063,6 +4093,13 @@ components:
       properties:
         name: { type: string, pattern: '^[a-z][a-z0-9-]{1,31}$' }
         egress: { type: boolean, description: 部署声明该后端在域外 }
+    WorkbenchNav: { type: string, enum: [standard, hospital], description: 工作台导航样式（standard = DSH 式，缺省；hospital = 医院版导航；规格 057） }
+    TenantShell:
+      type: object
+      required: [name, workbenchNav]
+      properties:
+        name: { type: string, description: 租户名称（顶栏在院区来自组织架构之前显示它） }
+        workbenchNav: { $ref: '#/components/schemas/WorkbenchNav' }
     TenantEgress:
       type: object
       additionalProperties: false
@@ -4374,6 +4411,7 @@ components:
         member: { $ref: '#/components/schemas/Member' }
         tenantId: { $ref: '#/components/schemas/Id' }
         currentSpaceId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        tenant: { $ref: '#/components/schemas/TenantShell', description: 租户名称与工作台导航样式（规格 057；读取失败时省略，工作台按 DSH 式布局） }
         spaces:
           type: array
           items:

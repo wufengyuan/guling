@@ -5,6 +5,7 @@ export { PgApprovalStore, PgApprovalSweepSource, PgKernelPermissionOverdueSource
 export { PgSessionImageStore } from './session-images.ts';
 export { PgAuditReader, PgAuditSink } from './audit.ts';
 export { PgAuditQueryStore, PgModelCatalogStore, PgSpaceConfigStore } from './console.ts';
+export { PgTenantShellStore } from './tenant-shell.ts';
 export { PgToolContextSource, PgToolWriteStore, PgToolWriteSweepSource } from './tool-writes.ts';
 export { PgConnectorUsageStore } from './connector-usage.ts';
 export { PgHandleKeyRegistry, PgHandleStore } from './entity-handles.ts';
