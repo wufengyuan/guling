@@ -5,10 +5,9 @@ import { Dropdown, Input, Tooltip } from 'antd';
 import { useState, type ReactNode } from 'react';
 import type { Me, Session } from '../api/client.ts';
 import { ArtifactsPanel } from '../artifacts/ArtifactsPanel.tsx';
-import { SessionList } from '../components/SessionList.tsx';
-import { IconApps, IconClock, IconConsole, IconFactory, IconFile, IconFolder, IconLogo, IconPlugin, IconPlusCircle, IconSearch, IconSettings, IconSidebar } from '../components/icons.tsx';
-import { formatUntil } from '../components/time.ts';
+import { IconApps, IconClock, IconConsole, IconFactory, IconFile, IconLogo, IconPlugin, IconPlusCircle, IconSearch, IconSettings, IconSidebar } from '../components/icons.tsx';
 import { zh } from '../i18n/zh.ts';
+import { SpaceTree } from './SpaceTree.tsx';
 
 const S = zh.shell;
 
@@ -133,25 +132,8 @@ export function Sidebar(p: SidebarProps) {
       </div>
       {search !== undefined ? <Input size="small" autoFocus allowClear placeholder={S.searchSessions} value={search} onChange={(e) => setSearch(e.target.value)} style={{ margin: '0 4px 6px', width: 'calc(100% - 8px)' }} aria-label={S.searchSessions} /> : null}
       <div className="gl-side-scroll">
-        {p.me.spaces.map((sp) => {
-          const open = sp.id === p.spaceId;
-          return (
-            <div key={sp.id} data-testid="space-folder">
-              <button type="button" className="gl-folder" onClick={() => !open && p.onSpace(sp.id)} aria-expanded={open}>
-                <IconFolder />
-                <span className="gl-folder-name">{sp.name}</span>
-                {sp.grantExpiresAt ? (
-                  <Tooltip title={zh.grant.temporary(formatUntil(sp.grantExpiresAt, p.now))}>
-                    <span className="gl-chip" style={{ color: '#ad6800', background: '#fff7e6' }}>
-                      {S.temporary}
-                    </span>
-                  </Tooltip>
-                ) : null}
-              </button>
-              {open ? <SessionList sessions={p.sessions} spaceId={sp.id} selectedId={p.selectedSessionId} onSelect={p.onSession} onClose={p.onCloseSession} defaultPurpose={sp.defaultPurpose} {...(search === undefined ? {} : { filter: search })} /> : null}
-            </div>
-          );
-        })}
+        {/* Spec 057: grouped by kind (机构 / 科室 / 团队), 「新建空间」 when the tenant allows team spaces. */}
+        <SpaceTree me={p.me} spaceId={p.spaceId} sessions={p.sessions} selectedSessionId={p.selectedSessionId} now={p.now} filter={search} onSpace={p.onSpace} onSession={p.onSession} onCloseSession={p.onCloseSession} />
       </div>
       {p.afterSpaces}
       <div className="gl-side-bottom">

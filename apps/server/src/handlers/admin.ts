@@ -1,10 +1,21 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { Space, Status } from '@guling/core';
+import { spaceKindOf, type Space, type SpaceKind, type Status } from '@guling/core';
 import { requireCtx, type ServerDeps } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 import { memberDto } from './auth.ts';
 
-const spaceDto = (s: Space) => ({ id: s.id, name: s.name, status: s.status, configRevision: s.configRevision, ...(s.kernelVersion ? { kernelVersion: s.kernelVersion } : {}) });
+export const spaceDto = (s: Space) => ({
+  id: s.id,
+  name: s.name,
+  status: s.status,
+  configRevision: s.configRevision,
+  ...(s.kernelVersion ? { kernelVersion: s.kernelVersion } : {}),
+  // Spec 057: kind, parent, bound org unit and creator.
+  kind: spaceKindOf(s),
+  parentId: s.parentId ?? null,
+  orgUnitId: s.orgUnitId ?? null,
+  createdBy: s.createdBy ?? null,
+});
 type Params = { memberId: string; spaceId: string; instanceId: string };
 
 export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
@@ -25,7 +36,10 @@ export function adminHandlers(deps: ServerDeps): Record<string, Handler> {
     setMemberTenantRoles: async (req) => memberDto(await t.setMemberTenantRoles(requireCtx(req).principal, (req.params as Params).memberId, (req.body as { tenantRoles: string[] }).tenantRoles)),
     listSpaces: async (req) => (await t.listSpaces(requireCtx(req).principal)).map(spaceDto),
     async createSpace(req: FastifyRequest, reply: FastifyReply) {
-      return reply.status(201).send(spaceDto(await t.createSpace(requireCtx(req).principal, (req.body as { name: string }).name)));
+      const body = req.body as { name: string; kind?: SpaceKind; parentId?: string | null; orgUnitId?: string | null };
+      // Spec 057: a placement only when the console sent one; without it the space is general as before.
+      const placement = body.kind === undefined && body.parentId === undefined && body.orgUnitId === undefined ? undefined : { kind: body.kind ?? 'general', parentId: body.parentId ?? null, orgUnitId: body.orgUnitId ?? null };
+      return reply.status(201).send(spaceDto(await t.createSpace(requireCtx(req).principal, body.name, placement)));
     },
     setSpaceStatus: async (req) => {
       const { principal } = requireCtx(req);

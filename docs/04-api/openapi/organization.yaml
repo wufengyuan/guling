@@ -1,0 +1,330 @@
+openapi: 3.1.0
+info:
+  title: 古灵组织架构与空间层级接口（控制台 › 组织 · 空间 · 成员；工作台 › 新建空间）
+  version: 0.1.0
+  description: |
+    规格 057 P0（医院版，原型期；用户确认 2026-11-30）。组织单元树（院区 campus / 系统 division / 科室 department / 病区 ward，至多 6 级，
+    同级名称唯一）、成员的组织单元与职称、空间的类型与层级（机构 institution / 科室 department / 团队 team，既有空间为 general），
+    以及成员自建团队空间的租户开关（缺省关；修订 REQ-TEN-001）。认证、错误结构与中文消息同 `internal.yaml`。
+
+    **团队空间**：开关打开后，任何状态正常的成员（审计员除外）可建团队空间（每人至多 10 个），本人成为空间负责人；上级空间可空，否则须是本人以
+    正式成员身份所在、状态正常的机构或科室空间。团队空间的数据范围固定为"本人负责"、不按角色开放任何连接器工具（`toolAllowlist` 为空）、
+    创作工具允许清单为空、不能开启紧急访问与临时授权申请（服务拒绝 400 `team-space-config`，数据库检查约束兜底），不挂任何数据插件
+    （含租户范围安装的数据插件：数据库不为团队空间的会话写入数据插件挂载，数据网关找不到挂载即拒绝），创建后不能改为其他类型，
+    其他空间也不能改为团队空间。负责人只有创建者：除租户管理员外，任何人不能在团队空间指定 space_owner / developer，只能添加状态正常的
+    成员（`putSpaceMember` 403 / 400 `team-space-roles`）；团队空间里不能创作或审核插件与预设，团队空间负责人身份也不带来模型目录的读取权。
+
+    **空间类型规则**：general 不设上级与组织单元；institution 没有上级，组织单元可选；department 必须绑定组织单元（一个单元至多一个
+    科室空间），上级只能是机构空间或空；team 不绑定组织单元，上级只能是机构、科室空间或空。
+
+    **审计**：`org-unit.created` / `org-unit.updated` / `org-unit.deleted`、`member.profile`（只记组织单元 id 与职称是否改变）、
+    `space.created`（带 kind、parentId；自建时 `selfService: true`）、`space.placement`、`tenant.team-spaces-changed`；审计写入失败即拒绝该次操作。
+
+    错误码：400 `invalid`、`org-unit-invalid`、`member-profile-invalid`、`space-placement-invalid`、`space-parent-invalid`、`space-name-invalid`；
+    401 未登录；403 `forbidden`、`team-spaces-disabled`；404 `not-found`；409 `conflict`（同名）、`org-unit-in-use`、`org-unit-bound`、
+    `space-has-children`、`team-space-limit`；503 审计不可用。
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+tags:
+  - name: organization
+    description: 组织架构与空间层级（规格 057）
+paths:
+  /api/admin/org-units:
+    get:
+      operationId: listOrgUnits
+      x-req: [REQ-TEN-001]
+      x-authz: [org.read]
+      tags: [organization]
+      summary: 本租户的组织单元（整棵树，平铺返回）
+      description: 租户管理员与审计员。按排序、名称排列；父子关系由 `parentId` 表示。
+      responses:
+        '200':
+          description: 组织单元
+          content:
+            application/json:
+              schema: { type: array, maxItems: 2000, items: { $ref: '#/components/schemas/OrgUnit' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createOrgUnit
+      x-req: [REQ-TEN-001]
+      x-authz: [org.manage]
+      tags: [organization]
+      summary: 新建组织单元
+      description: 租户管理员。上级不存在、超过 6 级为 400 `org-unit-invalid`；同级同名或编码重复 409。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrgUnitInput' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrgUnit' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/org-units/{unitId}:
+    put:
+      operationId: updateOrgUnit
+      x-req: [REQ-TEN-001]
+      x-authz: [org.manage]
+      tags: [organization]
+      summary: 修改组织单元（名称、类型、上级、编码、排序；整体替换）
+      description: 租户管理员。移到自己的下级或超过 6 级为 400 `org-unit-invalid`；不存在或他租户 404。
+      parameters:
+        - $ref: '#/components/parameters/UnitId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrgUnitInput' }
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrgUnit' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteOrgUnit
+      x-req: [REQ-TEN-001]
+      x-authz: [org.manage]
+      tags: [organization]
+      summary: 删除组织单元
+      description: 租户管理员。还有下级单元、成员或绑定的空间时 409 `org-unit-in-use`。
+      parameters:
+        - $ref: '#/components/parameters/UnitId'
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/members/{memberId}/profile:
+    put:
+      operationId: setMemberProfile
+      x-req: [REQ-TEN-002]
+      x-authz: [org.manage]
+      tags: [organization]
+      summary: 设置成员的组织单元与职称
+      description: 租户管理员。`null` 或空串清除。组织单元不存在 400 `member-profile-invalid`；成员不存在 404。
+      parameters:
+        - { name: memberId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orgUnitId, title]
+              properties:
+                orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+                title: { type: [string, 'null'], maxLength: 30 }
+      responses:
+        '200':
+          description: 已更新（成员，同 internal.yaml 的 Member）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemberProfile' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/spaces/{spaceId}/placement:
+    put:
+      operationId: setSpacePlacement
+      x-req: [REQ-TEN-001]
+      x-authz: [space.placement]
+      tags: [organization]
+      summary: 修改空间的名称、类型、上级与组织单元
+      description: |
+        租户管理员。类型规则见文档说明；团队空间与其他类型不能互相转换；改类型后下级空间不再合规为 409 `space-has-children`；
+        组织单元已绑定其他科室空间 409 `org-unit-bound`；同名 409；不存在 404。
+      parameters:
+        - { name: spaceId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, kind, parentId, orgUnitId]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                kind: { $ref: '#/components/schemas/SpaceKind' }
+                parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+                orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpaceSummary' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/admin/tenant/team-spaces:
+    get:
+      operationId: getTeamSpacesSetting
+      x-req: [REQ-TEN-001]
+      x-authz: [org.read]
+      tags: [organization]
+      summary: 是否允许成员自建团队空间
+      description: 租户管理员与审计员。成员经 `GET /api/me` 的 `teamSpacesAllowed` 得知同一开关。
+      responses:
+        '200':
+          description: 开关
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TeamSpacesSetting' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setTeamSpacesSetting
+      x-req: [REQ-TEN-001]
+      x-authz: [org.manage]
+      tags: [organization]
+      summary: 打开或关闭成员自建团队空间（缺省关）
+      description: 租户管理员。关闭只影响之后的创建，已建的团队空间不变。写审计 `tenant.team-spaces-changed`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamSpacesSetting' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TeamSpacesSetting' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/spaces:
+    post:
+      operationId: createTeamSpace
+      x-req: [REQ-TEN-001]
+      tags: [organization]
+      summary: 成员新建团队空间
+      description: |
+        任何状态正常的成员，在租户开关打开时（否则 403 `team-spaces-disabled`）。本人成为空间负责人；每人至多 10 个（409 `team-space-limit`）；
+        `parentId` 须是本人以正式成员身份所在、状态正常的机构或科室空间（否则 400 `space-parent-invalid`，不区分不存在与无权）；同名 409。
+        新空间的配置为缺省值：数据范围"本人负责"、紧急访问关闭、不接受临时授权申请；不挂数据插件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SpaceSummary' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: guling_session }
+  parameters:
+    UnitId: { name: unitId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, format: uuid }
+    Error:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: 中文说明 }
+        details: { type: array, items: { type: string } }
+        traceId: { type: string }
+    OrgUnitKind: { type: string, enum: [campus, division, department, ward], description: 院区 / 系统（内科、外科、医技、职能）/ 科室 / 病区 }
+    OrgUnitInput:
+      type: object
+      additionalProperties: false
+      required: [parentId, kind, name]
+      properties:
+        parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        kind: { $ref: '#/components/schemas/OrgUnitKind' }
+        name: { type: string, minLength: 1, maxLength: 50 }
+        code: { type: [string, 'null'], maxLength: 32 }
+        sortOrder: { type: integer, minimum: 0, maximum: 9999 }
+    OrgUnit:
+      type: object
+      additionalProperties: false
+      required: [id, parentId, kind, name, code, sortOrder]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        kind: { $ref: '#/components/schemas/OrgUnitKind' }
+        name: { type: string }
+        code: { type: [string, 'null'] }
+        sortOrder: { type: integer }
+    SpaceKind: { type: string, enum: [general, institution, department, team] }
+    SpaceSummary:
+      type: object
+      required: [id, name, status, configRevision, kind, parentId, orgUnitId, createdBy]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        configRevision: { type: integer }
+        kernelVersion: { type: string }
+        kind: { $ref: '#/components/schemas/SpaceKind' }
+        parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        createdBy: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+    MemberProfile:
+      type: object
+      required: [id, login, displayName, tenantRoles, platformAdmin, status, ssoEnabled, orgUnitId, title]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        login: { type: string }
+        displayName: { type: string }
+        tenantRoles: { type: array, items: { type: string } }
+        platformAdmin: { type: boolean }
+        status: { type: string, enum: [active, disabled] }
+        ssoEnabled: { type: boolean }
+        orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        title: { type: [string, 'null'] }
+    TeamSpacesSetting:
+      type: object
+      additionalProperties: false
+      required: [allowed]
+      properties:
+        allowed: { type: boolean }

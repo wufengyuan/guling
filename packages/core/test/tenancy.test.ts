@@ -1,52 +1,9 @@
 import { testSuite } from '@guling/crypto';
 import { describe, expect, it } from 'vitest';
-import { CredentialService, DomainError, TenancyService, WebSessionService, type AuditEvent, type Member, type Principal, type Space, type TenancyRepo } from '../src/index.ts';
+import { CredentialService, DomainError, TenancyService, WebSessionService, type AuditEvent, type Principal } from '../src/index.ts';
 import { MemoryCredentialStore, MemoryWebSessionStore } from './fakes.ts';
+import { MemoryTenancy } from './tenancy-fake.ts';
 
-class MemoryTenancy implements TenancyRepo {
-  members = new Map<string, Member>();
-  spaces = new Map<string, Space>();
-  roles = new Map<string, string[]>(); // `${space}/${member}`
-  async listTenants() { return []; }
-  async createTenant(id: string, code: string, name: string) { return { id, code, name, status: 'active' as const }; }
-  async getMember(_t: string, id: string) { const m = this.members.get(id); return m && { ...m }; }
-  async listMembers() { return [...this.members.values()]; }
-  async createMember(tenantId: string, i: { login: string; displayName: string; tenantRoles: string[] }) {
-    const m: Member = { id: `m-${this.members.size + 1}`, tenantId, login: i.login, displayName: i.displayName, tenantRoles: i.tenantRoles, platformAdmin: false, status: 'active', ssoEnabled: false };
-    this.members.set(m.id, m);
-    return m;
-  }
-  async setMemberStatus(_t: string, id: string, status: 'active' | 'disabled') { const m = this.members.get(id); if (m) m.status = status; return m; }
-  async setMemberTenantRoles(_t: string, id: string, roles: string[]) { const m = this.members.get(id); if (m) m.tenantRoles = roles; return m; }
-  bound = new Set<string>();
-  async setMemberSso(_t: string, id: string, enabled: boolean) {
-    const m = this.members.get(id);
-    if (m === undefined) return 'not-found' as const;
-    if (enabled && (m.platformAdmin || m.tenantRoles.includes('tenant_admin'))) return 'privileged' as const;
-    const before = m.ssoEnabled;
-    const cleared = !enabled && this.bound.delete(id);
-    m.ssoEnabled = enabled;
-    return { before, cleared };
-  }
-  async countActiveTenantAdmins() { return [...this.members.values()].filter((m) => m.status === 'active' && m.tenantRoles.includes('tenant_admin')).length; }
-  async getSpace(_t: string, id: string) { return this.spaces.get(id); }
-  async listSpaces() { return [...this.spaces.values()]; }
-  async createSpace(tenantId: string, name: string) { const s: Space = { id: `s-${this.spaces.size + 1}`, tenantId, name, status: 'active', configRevision: 1 }; this.spaces.set(s.id, s); return s; }
-  async setSpaceStatus(_t: string, id: string, status: 'active' | 'disabled') { const s = this.spaces.get(id); if (s) s.status = status; return s; }
-  async setSpaceKernel(_t: string, id: string, v: string | null) {
-    const s = this.spaces.get(id);
-    if (s && v === null) delete s.kernelVersion;
-    else if (s) s.kernelVersion = v!;
-    return s;
-  }
-  async spaceAccessOf(_t: string, memberId: string) {
-    const roles = new Map<string, string[]>();
-    for (const [k, v] of this.roles) { const [s, m] = k.split('/'); if (m === memberId) roles.set(s!, v); }
-    return { roles, memberships: new Set(roles.keys()), grants: new Map() };
-  }
-  async listSpaceMembers(_t: string, spaceId: string) { return [...this.roles].filter(([k]) => k.startsWith(`${spaceId}/`)).map(([k, roles]) => ({ spaceId, memberId: k.split('/')[1]!, roles })); }
-  async putSpaceMember(_t: string, spaceId: string, memberId: string, roles: string[]) { this.roles.set(`${spaceId}/${memberId}`, roles); return { spaceId, memberId, roles }; }
-}
 
 const setup = () => {
   const repo = new MemoryTenancy();

@@ -5,6 +5,7 @@ export { LOCK_MINUTES, LocalIdentityProvider, MAX_FAILED_LOGINS, RateLimiter, ty
 export { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, WebSessionService, type WebSession, type WebSessionRecord, type WebSessionStore } from './web-sessions.ts';
 export { CREDENTIAL_PATTERN, CredentialService, type CredentialCheck, type CredentialContext, type CredentialStore } from './credentials.ts';
 export { TenancyService, type TenantKeyCreator, type GrantSupersession, type Member, type Space, type SpaceAccess, type SpaceMember, type Status, type Tenant, type TenancyRepo } from './tenancy.ts';
+export { OrganizationService, ORG_UNIT_KINDS, SPACE_KINDS, ORG_MAX_DEPTH, TEAM_SPACES_PER_MEMBER, orgUnitProblem, orgParentProblem, placementProblem, kindChangeAllowed, teamConfigProblems, spaceKindOf, type OrgUnit, type OrgUnitInput, type OrgUnitKind, type SpaceKind, type SpacePlacement, type OrganizationRepo, type OrgMemberLike, type OrgSpaceLike } from './organization.ts';
 export { InstructionService, PRESET_BUDGET_MARGIN_BYTES, ROOT_MARKER, SENSITIVE_PATTERNS, WorkspaceService, sensitiveFindings, type InstructionScope, type InstructionStore, type PresetLayer, type WorkspaceFs } from './workspace.ts';
 export {
   RuntimePool,

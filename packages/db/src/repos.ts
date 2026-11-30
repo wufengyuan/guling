@@ -6,7 +6,11 @@ import type {
   LoginRecord,
   LoginStore,
   Member,
+  OrgUnit,
+  OrgUnitInput,
   Space,
+  SpaceKind,
+  SpacePlacement,
   SpaceAccess,
   SpaceMember,
   Status,
@@ -26,9 +30,11 @@ interface MemberRow {
   platform_admin: boolean;
   status: Status;
   sso_enabled: boolean;
+  org_unit_id: string | null;
+  title: string | null;
 }
-const MEMBER_COLS = 'id, tenant_id, login, display_name, tenant_roles, platform_admin, status, sso_enabled';
-const toMember = (r: MemberRow): Member => ({ id: r.id, tenantId: r.tenant_id, login: r.login, displayName: r.display_name, tenantRoles: r.tenant_roles, platformAdmin: r.platform_admin, status: r.status, ssoEnabled: r.sso_enabled });
+const MEMBER_COLS = 'id, tenant_id, login, display_name, tenant_roles, platform_admin, status, sso_enabled, org_unit_id, title';
+const toMember = (r: MemberRow): Member => ({ id: r.id, tenantId: r.tenant_id, login: r.login, displayName: r.display_name, tenantRoles: r.tenant_roles, platformAdmin: r.platform_admin, status: r.status, ssoEnabled: r.sso_enabled, orgUnitId: r.org_unit_id, title: r.title });
 
 interface SpaceRow {
   id: string;
@@ -37,9 +43,36 @@ interface SpaceRow {
   status: Status;
   config_revision: number;
   kernel_version: string | null;
+  kind: SpaceKind;
+  parent_space_id: string | null;
+  org_unit_id: string | null;
+  created_by: string | null;
 }
-const SPACE_COLS = "id, tenant_id, name, status, config_revision, config->>'kernelVersion' as kernel_version";
-const toSpace = (r: SpaceRow): Space => ({ id: r.id, tenantId: r.tenant_id, name: r.name, status: r.status, configRevision: r.config_revision, ...(r.kernel_version ? { kernelVersion: r.kernel_version } : {}) });
+const SPACE_COLS = "id, tenant_id, name, status, config_revision, config->>'kernelVersion' as kernel_version, kind, parent_space_id, org_unit_id, created_by";
+const toSpace = (r: SpaceRow): Space => ({
+  id: r.id,
+  tenantId: r.tenant_id,
+  name: r.name,
+  status: r.status,
+  configRevision: r.config_revision,
+  ...(r.kernel_version ? { kernelVersion: r.kernel_version } : {}),
+  kind: r.kind,
+  parentId: r.parent_space_id,
+  orgUnitId: r.org_unit_id,
+  createdBy: r.created_by,
+});
+
+interface OrgUnitRow {
+  id: string;
+  tenant_id: string;
+  parent_id: string | null;
+  kind: OrgUnit['kind'];
+  name: string;
+  code: string | null;
+  sort_order: number;
+}
+const ORG_COLS = 'id, tenant_id, parent_id, kind, name, code, sort_order';
+const toOrgUnit = (r: OrgUnitRow): OrgUnit => ({ id: r.id, tenantId: r.tenant_id, parentId: r.parent_id, kind: r.kind, name: r.name, code: r.code, sortOrder: r.sort_order });
 
 export class PgLoginStore implements LoginStore {
   private readonly db: Database;
@@ -224,8 +257,92 @@ export class PgTenancyRepo implements TenancyRepo {
   async listSpaces(tenantId: string): Promise<Space[]> {
     return (await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`select ${SPACE_COLS} from spaces order by name`))).rows.map(toSpace);
   }
-  async createSpace(tenantId: string, name: string): Promise<Space> {
-    return toSpace((await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`insert into spaces (tenant_id, name) values ($1, $2) returning ${SPACE_COLS}`, [tenantId, name]))).rows[0]!);
+  async createSpace(tenantId: string, name: string, placement?: SpacePlacement & { createdBy: string | null }): Promise<Space> {
+    if (placement === undefined) return toSpace((await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`insert into spaces (tenant_id, name) values ($1, $2) returning ${SPACE_COLS}`, [tenantId, name]))).rows[0]!);
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<SpaceRow>(`insert into spaces (tenant_id, name, kind, parent_space_id, org_unit_id, created_by) values ($1, $2, $3, $4, $5, $6) returning ${SPACE_COLS}`, [
+        tenantId,
+        name,
+        placement.kind,
+        placement.parentId,
+        placement.orgUnitId,
+        placement.createdBy,
+      ]),
+    );
+    return toSpace(rows[0]!);
+  }
+  async updateSpacePlacement(tenantId: string, spaceId: string, i: SpacePlacement & { name: string }): Promise<Space | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<SpaceRow>(`update spaces set name = $2, kind = $3, parent_space_id = $4, org_unit_id = $5 where id = $1 returning ${SPACE_COLS}`, [spaceId, i.name, i.kind, i.parentId, i.orgUnitId]),
+    );
+    return rows[0] && toSpace(rows[0]);
+  }
+  async departmentSpaceOf(tenantId: string, orgUnitId: string): Promise<Space | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`select ${SPACE_COLS} from spaces where kind = 'department' and org_unit_id = $1`, [orgUnitId]));
+    return rows[0] && toSpace(rows[0]);
+  }
+  async countTeamSpacesCreatedBy(tenantId: string, memberId: string): Promise<number> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ n: string }>("select count(*) as n from spaces where kind = 'team' and created_by = $1", [memberId]));
+    return Number(rows[0]!.n);
+  }
+  async listOrgUnits(tenantId: string): Promise<OrgUnit[]> {
+    return (await this.db.withTenant(tenantId, (tx) => tx.query<OrgUnitRow>(`select ${ORG_COLS} from org_units order by sort_order, name`))).rows.map(toOrgUnit);
+  }
+  async getOrgUnit(tenantId: string, unitId: string): Promise<OrgUnit | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<OrgUnitRow>(`select ${ORG_COLS} from org_units where id = $1`, [unitId]));
+    return rows[0] && toOrgUnit(rows[0]);
+  }
+  async createOrgUnit(tenantId: string, i: OrgUnitInput): Promise<OrgUnit> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<OrgUnitRow>(`insert into org_units (tenant_id, parent_id, kind, name, code, sort_order) values ($1, $2, $3, $4, $5, $6) returning ${ORG_COLS}`, [tenantId, i.parentId, i.kind, i.name, i.code, i.sortOrder]),
+    );
+    return toOrgUnit(rows[0]!);
+  }
+  async updateOrgUnit(tenantId: string, unitId: string, i: OrgUnitInput): Promise<OrgUnit | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) =>
+      tx.query<OrgUnitRow>(`update org_units set parent_id = $2, kind = $3, name = $4, code = $5, sort_order = $6 where id = $1 returning ${ORG_COLS}`, [unitId, i.parentId, i.kind, i.name, i.code, i.sortOrder]),
+    );
+    return rows[0] && toOrgUnit(rows[0]);
+  }
+  async deleteOrgUnit(tenantId: string, unitId: string): Promise<'deleted' | 'not-found' | 'in-use'> {
+    return this.db.withTenant(tenantId, async (tx) => {
+      const used = await tx.query<{ used: boolean }>(
+        `select exists (select 1 from org_units where parent_id = $1)
+             or exists (select 1 from members where org_unit_id = $1)
+             or exists (select 1 from spaces where org_unit_id = $1) as used`,
+        [unitId],
+      );
+      if (used.rows[0]!.used) return 'in-use';
+      // A concurrent insert that refers to the unit makes the delete fail on the foreign key (23503): still "in use".
+      try {
+        const { rowCount } = await tx.query('delete from org_units where id = $1', [unitId]);
+        return rowCount === 1 ? 'deleted' : 'not-found';
+      } catch (error) {
+        if ((error as { code?: string }).code === '23503') return 'in-use';
+        throw error;
+      }
+    });
+  }
+  async setMemberProfile(tenantId: string, memberId: string, i: { orgUnitId: string | null; title: string | null }): Promise<Member | undefined> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<MemberRow>(`update members set org_unit_id = $2, title = $3 where id = $1 returning ${MEMBER_COLS}`, [memberId, i.orgUnitId, i.title]));
+    return rows[0] && toMember(rows[0]);
+  }
+  async teamSpacesAllowed(tenantId: string): Promise<boolean> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ allowed: boolean }>('select team_spaces_allowed as allowed from tenants where id = $1', [tenantId]));
+    // No row (unknown tenant): not allowed.
+    return rows[0]?.allowed === true;
+  }
+  async beginTeamSpaceCreation(tenantId: string, memberId: string): Promise<boolean> {
+    return this.db.withTenant(tenantId, async (tx) => {
+      // Serialises one member's creations (the per-member limit) for the rest of the transaction.
+      await tx.query("select pg_advisory_xact_lock(hashtextextended('guling.team-space:' || $1::text || ':' || $2::text, 0))", [tenantId, memberId]);
+      const { rows } = await tx.query<{ allowed: boolean }>('select team_spaces_allowed as allowed from tenants where id = $1 for share', [tenantId]);
+      return rows[0]?.allowed === true;
+    });
+  }
+  async setTeamSpacesAllowed(tenantId: string, allowed: boolean): Promise<boolean> {
+    const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<{ before: boolean }>('select set_tenant_team_spaces($1) as before', [allowed]));
+    return rows[0]!.before;
   }
   async setSpaceStatus(tenantId: string, spaceId: string, status: Status): Promise<Space | undefined> {
     const { rows } = await this.db.withTenant(tenantId, (tx) => tx.query<SpaceRow>(`update spaces set status = $2 where id = $1 returning ${SPACE_COLS}`, [spaceId, status]));
@@ -244,23 +361,29 @@ export class PgTenancyRepo implements TenancyRepo {
   /** Member roles ∪ roles of valid grants (database time); one round trip (spec 017). */
   async spaceAccessOf(tenantId: string, memberId: string): Promise<SpaceAccess> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ space_id: string; roles: string[]; member: boolean; grant_id: string | null; expires_at: Date | null }>(
-        `select space_id, roles, true as member, null::uuid as grant_id, null::timestamptz as expires_at from space_members where member_id = $1
-         union all
-         select space_id, roles, false, id, expires_at from space_grants
-          where member_id = $1 and status = 'approved' and starts_at <= now() and expires_at > now()`,
+      tx.query<{ space_id: string; roles: string[]; member: boolean; grant_id: string | null; expires_at: Date | null; team: boolean }>(
+        // Spec 057: whether each space is a team space (authz withholds owner powers there); a space that cannot be read
+        // counts as one (fail closed: fewer powers).
+        `select x.space_id, x.roles, x.member, x.grant_id, x.expires_at, coalesce(s.kind = 'team', true) as team from (
+           select space_id, roles, true as member, null::uuid as grant_id, null::timestamptz as expires_at from space_members where member_id = $1
+           union all
+           select space_id, roles, false, id, expires_at from space_grants
+            where member_id = $1 and status = 'approved' and starts_at <= now() and expires_at > now()
+         ) x left join spaces s on s.id = x.space_id`,
         [memberId],
       ),
     );
     const roles = new Map<string, string[]>();
     const memberships = new Set<string>();
     const grants = new Map<string, { grantId: string; expiresAt: Date }>();
+    const teamSpaces = new Set<string>();
     for (const r of rows) {
       roles.set(r.space_id, [...new Set([...(roles.get(r.space_id) ?? []), ...r.roles])]);
       if (r.member) memberships.add(r.space_id);
       else if (r.grant_id !== null && r.expires_at !== null) grants.set(r.space_id, { grantId: r.grant_id, expiresAt: r.expires_at });
+      if (r.team) teamSpaces.add(r.space_id);
     }
-    return { roles, memberships, grants };
+    return { roles, memberships, grants, teamSpaces };
   }
   async listSpaceMembers(tenantId: string, spaceId: string): Promise<SpaceMember[]> {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>

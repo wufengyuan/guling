@@ -5,9 +5,11 @@ import { ApiError } from '../api/client.ts';
 import { admin, type Space as SpaceDto, type SpaceConfig } from '../api/admin.ts';
 import { ROLE_TEXT, STATUS_TEXT, attempt, kernelChoice } from './shared.tsx';
 import { zh } from '../i18n/zh.ts';
+import { organization, SPACE_KIND_TEXT, unitPath, type SpaceKind } from '../api/organization.ts';
+import { SpacePlacementForm, type PlacedSpace } from './SpacePlacement.tsx';
 
 /** Spec 007 AC4: versioned configuration; a stale revision is a 409 that asks for a refresh. */
-export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWrite: boolean }) {
+export function SpaceConfigForm({ spaceId, canWrite, team = false }: { spaceId: string; canWrite: boolean; /** Spec 057: a team space's data boundary is fixed. */ team?: boolean }) {
   const qc = useQueryClient();
   const current = useQuery({ queryKey: ['admin', 'config', spaceId], queryFn: () => admin.spaceConfig(spaceId) });
   const models = useQuery({ queryKey: ['admin', 'models'], queryFn: admin.models, enabled: canWrite });
@@ -110,17 +112,17 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
             <Select style={{ minWidth: 200 }} options={modelOptions} />
           </Form.Item>
         </Space>
-        <Form.Item label="按角色的工具白名单（每行：角色: 工具1, 工具2；步骤 3.1 生效）" name="toolAllowlist">
-          <Input.TextArea autoSize={{ minRows: 2, maxRows: 8 }} />
+        <Form.Item label="按角色的工具白名单（每行：角色: 工具1, 工具2；步骤 3.1 生效）" name="toolAllowlist" extra={team ? '团队空间不开放连接器工具' : undefined}>
+          <Input.TextArea autoSize={{ minRows: 2, maxRows: 8 }} disabled={team} />
         </Form.Item>
-        <Form.Item label="默认数据范围" name="defaultScope">
-          <Radio.Group options={[{ label: '本人负责', value: 'own' }, { label: '本空间', value: 'space' }]} />
+        <Form.Item label="默认数据范围" name="defaultScope" extra={team ? '团队空间固定为「本人负责」' : undefined}>
+          <Radio.Group disabled={team} options={[{ label: '本人负责', value: 'own' }, { label: '本空间', value: 'space' }]} />
         </Form.Item>
         <Form.Item label="默认用途" name="defaultPurpose">
           <Radio.Group options={[{ label: '临床诊疗', value: 'clinical' }, { label: '质控审计', value: 'qc_audit' }, { label: '科研', value: 'research' }]} />
         </Form.Item>
         <Form.Item label="允许其他空间成员申请临时授权" name="grantRequestsAllowed" valuePropName="checked" extra="关闭时本空间不出现在可申请列表中，申请一律不受理">
-          <Switch aria-label="允许其他空间成员申请临时授权" />
+          <Switch aria-label="允许其他空间成员申请临时授权" disabled={team} />
         </Form.Item>
         {/* Spec 040 AC2: the scope of the switch is stated next to it. */}
         <Form.Item name="localTools" valuePropName="checked" extra={zh.localTools.scope}>
@@ -148,7 +150,7 @@ export function SpaceConfigForm({ spaceId, canWrite }: { spaceId: string; canWri
         ) : null}
         {config.localTools === false && (executableMembers ?? 0) > 0 ? <Alert type="info" showIcon title={zh.localTools.executableMembers(executableMembers!)} style={{ marginBottom: 12 }} data-testid="executable-members" /> : null}
         <Form.Item label="紧急访问时长上限（分钟，0–240；0 表示不允许）" name="breakGlassMaxMinutes" extra="大于 0 时租户内须有状态正常的审计员；调低即时生效">
-          <InputNumber min={0} max={240} precision={0} />
+          <InputNumber min={0} max={240} precision={0} disabled={team} />
         </Form.Item>
         {canWrite ? (
           <Button type="primary" htmlType="submit">
@@ -217,8 +219,9 @@ export function SpacesPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSp
   const qc = useQueryClient();
   const all = useQuery({ queryKey: ['admin', 'spaces'], queryFn: admin.spaces, enabled: isAdmin });
   const kernels = useQuery({ queryKey: ['admin', 'kernels'], queryFn: admin.kernels, enabled: isAdmin });
-  const [open, setOpen] = useState<{ id: string; name: string; tab: 'config' | 'members' }>();
-  const [name, setName] = useState('');
+  const [open, setOpen] = useState<{ id: string; name: string; tab: 'config' | 'members' | 'placement'; kind?: SpaceKind }>();
+  const [creating, setCreating] = useState(false);
+  const units = useQuery({ queryKey: ['admin', 'org-units'], queryFn: organization.units, enabled: isAdmin });
   // Owners only see id and name (from "my spaces"); admin-only columns are not rendered for them.
   const rows = (isAdmin ? (all.data ?? []) : ownedSpaces) as SpaceDto[];
   const refresh = () => void qc.invalidateQueries({ queryKey: ['admin', 'spaces'] });
@@ -229,12 +232,9 @@ export function SpacesPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSp
           {isAdmin ? '空间' : '我负责的空间'}
         </Typography.Title>
         {isAdmin ? (
-          <Space.Compact>
-            <Input size="small" placeholder="新空间名称" value={name} onChange={(e) => setName(e.target.value)} />
-            <Button size="small" type="primary" disabled={name.trim() === ''} onClick={() => void attempt(() => admin.createSpace(name.trim())).then(() => (setName(''), refresh()))}>
-              创建空间
-            </Button>
-          </Space.Compact>
+          <Button size="small" type="primary" onClick={() => setCreating(true)} data-testid="space-create">
+            创建空间
+          </Button>
         ) : null}
       </Space>
       <Table
@@ -244,8 +244,12 @@ export function SpacesPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSp
         pagination={{ pageSize: 20 }}
         columns={[
           { title: '名称', dataIndex: 'name' },
+          // Spec 057: kind, parent and org binding.
+          { title: '类型', render: (_: unknown, s: SpaceDto) => <Tag data-testid={`space-kind-${s.name}`}>{SPACE_KIND_TEXT[s.kind ?? 'general']}</Tag> },
           ...(isAdmin
             ? [
+                { title: '上级', render: (_: unknown, s: SpaceDto) => rows.find((x) => x.id === s.parentId)?.name ?? '' },
+                { title: '组织单元', render: (_: unknown, s: SpaceDto) => unitPath(units.data ?? [], s.orgUnitId) },
                 { title: '状态', dataIndex: 'status', render: (s: string) => <Tag color={s === 'active' ? 'green' : 'default'}>{STATUS_TEXT[s]}</Tag> },
                 { title: '配置版本', dataIndex: 'configRevision' },
                 {
@@ -268,11 +272,16 @@ export function SpacesPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSp
             : []),
           {
             title: '操作',
-            render: (_: unknown, s: { id: string; name: string; status?: string }) => (
+            render: (_: unknown, s: { id: string; name: string; status?: string; kind?: SpaceKind }) => (
               <Space>
-                <Button size="small" type="link" onClick={() => setOpen({ id: s.id, name: s.name, tab: 'config' })}>
+                <Button size="small" type="link" onClick={() => setOpen({ id: s.id, name: s.name, tab: 'config', ...(s.kind ? { kind: s.kind } : {}) })}>
                   配置
                 </Button>
+                {isAdmin ? (
+                  <Button size="small" type="link" onClick={() => setOpen({ id: s.id, name: s.name, tab: 'placement' })}>
+                    类型与层级
+                  </Button>
+                ) : null}
                 <Button size="small" type="link" onClick={() => setOpen({ id: s.id, name: s.name, tab: 'members' })}>
                   成员
                 </Button>
@@ -286,9 +295,13 @@ export function SpacesPage({ isAdmin, ownedSpaces }: { isAdmin: boolean; ownedSp
           },
         ]}
       />
-      <Drawer open={open !== undefined} width={560} title={open ? `${open.name} · ${open.tab === 'config' ? '配置' : '成员'}` : ''} onClose={() => setOpen(undefined)} destroyOnHidden>
-        {open?.tab === 'config' ? <SpaceConfigForm spaceId={open.id} canWrite /> : null}
+      <Drawer open={open !== undefined} width={560} title={open ? `${open.name} · ${open.tab === 'config' ? '配置' : open.tab === 'members' ? '成员' : '类型与层级'}` : ''} onClose={() => setOpen(undefined)} destroyOnHidden>
+        {open?.tab === 'config' ? <SpaceConfigForm spaceId={open.id} canWrite team={open.kind === 'team'} /> : null}
+        {open?.tab === 'placement' ? <SpacePlacementForm space={rows.find((x) => x.id === open.id) as PlacedSpace | undefined} spaces={rows as PlacedSpace[]} onDone={() => (setOpen(undefined), refresh())} /> : null}
         {open?.tab === 'members' ? <SpaceMembers spaceId={open.id} isAdmin={isAdmin} /> : null}
+      </Drawer>
+      <Drawer open={creating} width={480} title="创建空间" onClose={() => setCreating(false)} destroyOnHidden>
+        <SpacePlacementForm spaces={rows as PlacedSpace[]} onDone={() => (setCreating(false), refresh())} />
       </Drawer>
     </div>
   );

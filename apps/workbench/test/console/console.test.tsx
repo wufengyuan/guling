@@ -24,13 +24,13 @@ describe('REQ-CH-002 AC1 控制台入口与菜单', () => {
     mockApi({ 'GET /api/admin/members': { body: [] }, 'GET /api/admin/spaces': { body: [] }, 'GET /api/admin/kernels': { body: { production: 'v', versions: ['v'] } }, 'GET /api/admin/audit?limit=50': { body: [] }, 'GET /api/break-glass?review=pending&limit=200': { body: [] } });
     const { unmount } = renderWith(<ConsoleApp me={withRoles(['tenant_admin']) as never} />);
     // Spec 056: grouped by the control plane's modules.
-    expect(menuLabels()).toEqual(['控制面总览', '成员', '空间', '权限说明', '数据权限策略', '访问授权', '插件权限', '市场审核', '已安装插件', '平台市场开放', '连接器插件', '数据插件', '数据源', '模型目录', '知识库', '记忆管理', 'Agent 审核', '评测与反馈', '产物中心', '审批与人工确认', '运行时与版本', '个人实例与名额', '租户设置']);
+    expect(menuLabels()).toEqual(['控制面总览', '组织架构', '成员', '空间', '权限说明', '数据权限策略', '访问授权', '插件权限', '市场审核', '已安装插件', '平台市场开放', '连接器插件', '数据插件', '数据源', '模型目录', '知识库', '记忆管理', 'Agent 审核', '评测与反馈', '产物中心', '审批与人工确认', '运行时与版本', '个人实例与名额', '租户设置']);
     unmount();
     const owner = renderWith(<ConsoleApp me={withRoles([], [{ id: SPACE, name: '心内科', roles: ['space_owner'] }]) as never} />);
     expect(menuLabels()).toEqual(['控制面总览', '我负责的空间', '权限说明', '数据权限策略', '访问授权', '插件权限', '空间数据插件', '已安装插件', '连接器插件', '模型目录', '知识库', '记忆管理', 'Agent 审核', '评测与反馈', '产物中心', '审批与人工确认', '紧急访问', '运行时与版本']);
     owner.unmount();
     renderWith(<ConsoleApp me={withRoles(['auditor'], []) as never} />);
-    expect(menuLabels()).toEqual(['控制面总览', '权限说明', '数据权限策略', '紧急访问', '审计']);
+    expect(menuLabels()).toEqual(['控制面总览', '组织架构', '权限说明', '数据权限策略', '紧急访问', '审计']);
   });
 
   it('members without any management right see no console', () => {
@@ -264,15 +264,21 @@ describe('REQ-TEN-004 AC3 空间', () => {
     const calls = mockApi({
       'GET /api/admin/spaces': { body: spaces },
       'GET /api/admin/kernels': { body: { production: '0.2.2-rc.1', versions: ['0.2.2-rc.1', '0.2.2-rc.2'] } },
+      'GET /api/admin/org-units': { body: [] },
       'POST /api/admin/spaces': (body) => ({ status: 201, body: { ...spaces[0], id: SPACE2, name: (body as { name: string }).name } }),
       [`PUT /api/admin/spaces/${SPACE}/status`]: { body: { ...spaces[0], status: 'disabled' } },
       [`PUT /api/admin/spaces/${SPACE}/kernel`]: { body: { ...spaces[0], kernelVersion: '0.2.2-rc.2' } },
     });
     renderWith(<SpacesPage isAdmin ownedSpaces={[]} />);
     expect(await screen.findByText('心内科')).toBeTruthy();
-    await userEvent.type(screen.getByPlaceholderText('新空间名称'), '神经内科');
-    await userEvent.click(screen.getByRole('button', { name: '创建空间' }));
-    await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/admin/spaces')?.body).toEqual({ name: '神经内科' }));
+    // Spec 057: the space is created through the placement form (kind, parent and org unit).
+    await userEvent.click(screen.getByTestId('space-create'));
+    const form = within(await screen.findByTestId('space-placement-form'));
+    await userEvent.type(form.getByLabelText('名称'), '神经内科');
+    await userEvent.click(form.getByLabelText('空间类型'));
+    await userEvent.click(await screen.findByTitle('其他空间'));
+    await userEvent.click(form.getByRole('button', { name: '创建空间' }));
+    await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/admin/spaces')?.body).toEqual({ name: '神经内科', kind: 'general', parentId: null, orgUnitId: null }));
     await userEvent.click(screen.getByRole('button', { name: '停用' }));
     await waitFor(() => expect(calls.find((c) => c.key === `PUT /api/admin/spaces/${SPACE}/status`)?.body).toEqual({ status: 'disabled' }));
     await userEvent.click(screen.getByRole('combobox', { name: '心内科 的内核版本' }));

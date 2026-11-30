@@ -24,6 +24,12 @@ export interface Principal {
   memberships?: ReadonlySet<string>;
   /** spaceId → valid temporary grant (by database time). */
   spaceGrants?: ReadonlyMap<string, SpaceGrantRef>;
+  /**
+   * Spec 057: the member's spaces that are team spaces. A team space's owner is whoever created it, so the owner powers
+   * that a tenant admin used to hand out (authoring, plugin review, reading the model catalog) do not come with it.
+   * Absent = none known (principals built outside TenancyService.principal).
+   */
+  teamSpaces?: ReadonlySet<string>;
 }
 
 /** Every authorisation action (spec 048 AC2: a runtime list, `Action` is derived from it, `can` is exhaustive). */
@@ -41,6 +47,11 @@ export const ACTIONS = [
   'space.status',
   'space.members.read',
   'space.members.manage',
+  // Spec 057 (hospital edition): the org tree, members' unit and title, the team-space switch (manage) and reading them
+  // in the console (read); a space's kind, parent and org binding (placement). Tenant admin role only (read: also auditors).
+  'org.read',
+  'org.manage',
+  'space.placement',
   'audit.read',
   'audit.export',
   'tenant.retention.read',
@@ -114,7 +125,9 @@ const isAuditor = (p: Principal) => p.tenantRoles.includes('auditor');
  * unknown, nothing that needs them is allowed).
  */
 export const holdsPresetAuthor = (p: Principal, spaceId: string | undefined): boolean =>
-  spaceId !== undefined && p.memberships !== undefined && p.memberships.has(spaceId) && (p.spaceRoles.get(spaceId) ?? []).some((r) => r === 'developer' || r === 'space_owner');
+  spaceId !== undefined && !inTeamSpace(p, spaceId) && p.memberships !== undefined && p.memberships.has(spaceId) && (p.spaceRoles.get(spaceId) ?? []).some((r) => r === 'developer' || r === 'space_owner');
+/** Spec 057 (security review M1): no authoring or plugin review in team spaces. */
+const inTeamSpace = (p: Principal, spaceId: string): boolean => p.teamSpaces?.has(spaceId) === true;
 
 export function can(p: Principal, action: Action, r: Resource = {}): boolean {
   switch (action) {
@@ -139,7 +152,11 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
     case 'space.list-all':
     case 'space.create':
     case 'space.status':
+    case 'space.placement':
+    case 'org.manage':
       return holdsTenantAdminRole(p);
+    case 'org.read':
+      return holdsTenantAdminRole(p) || isAuditor(p);
     case 'member.tenant-roles':
       // Tenant admins may grant tenant roles; platform_admin is never grantable through the API.
       return holdsTenantAdminRole(p) && (r.grantTenantRoles ?? []).every((role) => (TENANT_ROLES as readonly string[]).includes(role));
@@ -162,7 +179,7 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return holdsTenantAdminRole(p);
     case 'model.list':
       // Space owners pick models for their spaces' routes.
-      return holdsTenantAdminRole(p) || [...p.spaceRoles.values()].some((roles) => roles.includes('space_owner'));
+      return holdsTenantAdminRole(p) || [...p.spaceRoles].some(([spaceId, roles]) => roles.includes('space_owner') && !inTeamSpace(p, spaceId));
     case 'model.manage':
       return holdsTenantAdminRole(p);
     case 'space.config.read':
@@ -198,7 +215,7 @@ export function can(p: Principal, action: Action, r: Resource = {}): boolean {
       return holdsPresetAuthor(p, r.spaceId);
     // Review: a regular space owner (the service also refuses the author; the tenant-admin fallback is decided there).
     case 'plugin.review':
-      return ownsSpace(p, r.spaceId);
+      return ownsSpace(p, r.spaceId) && !inTeamSpace(p, r.spaceId!);
     // Published versions: author-role holders, the space owner, tenant admins; auditors get metadata only.
     case 'plugin.view':
       return holdsPresetAuthor(p, r.spaceId) || ownsSpace(p, r.spaceId) || holdsTenantAdminRole(p) || isAuditor(p);

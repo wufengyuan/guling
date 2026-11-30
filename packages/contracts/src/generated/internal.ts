@@ -212,7 +212,7 @@ export interface paths {
         /** @description 租户管理员列出全部空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
         get: operations["listSpaces"];
         put?: never;
-        /** @description 租户管理员创建空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
+        /** @description 租户管理员创建空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 规格 057：可带类型 `kind`（缺省 general）、上级空间 `parentId` 与组织单元 `orgUnitId`，规则同 `setSpacePlacement`（organization.yaml）； 不合规 400 `space-placement-invalid`，组织单元已绑定其他科室空间 409 `org-unit-bound`。 */
         post: operations["createSpace"];
         delete?: never;
         options?: never;
@@ -262,7 +262,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 */
+        /** @description 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。 规格 057：团队空间中，租户管理员以外的人不能授予 space_owner / developer（403 `team-space-roles`），也不能添加已停用的成员（400 `team-space-roles`）。 */
         put: operations["putSpaceMember"];
         post?: never;
         delete?: never;
@@ -2632,13 +2632,29 @@ export interface components {
             status: components["schemas"]["Status"];
             /** @description 是否允许单位账号登录（规格 016） */
             ssoEnabled: boolean;
+            /** @description 所属组织单元（规格 057；未设为 null） */
+            orgUnitId?: components["schemas"]["Id"] | null;
+            /** @description 职称（规格 057；未设为 null） */
+            title?: string | null;
         };
+        /**
+         * @description 空间类型（规格 057）：未分类 / 机构 / 科室 / 团队
+         * @enum {string}
+         */
+        SpaceKind: "general" | "institution" | "department" | "team";
         Space: {
             id: components["schemas"]["Id"];
             name: string;
             status: components["schemas"]["Status"];
             configRevision: number;
             kernelVersion?: string;
+            kind?: components["schemas"]["SpaceKind"];
+            /** @description 上级空间（规格 057） */
+            parentId?: components["schemas"]["Id"] | null;
+            /** @description 绑定的组织单元（科室空间，规格 057） */
+            orgUnitId?: components["schemas"]["Id"] | null;
+            /** @description 创建者（成员自建的团队空间为该成员，规格 057） */
+            createdBy?: components["schemas"]["Id"] | null;
         };
         SpaceMember: {
             spaceId: components["schemas"]["Id"];
@@ -3329,6 +3345,13 @@ export interface components {
             member: components["schemas"]["Member"];
             tenantId: components["schemas"]["Id"];
             currentSpaceId: components["schemas"]["Id"] | null;
+            /** @description 本人所属组织单元（规格 057；未设为 null） */
+            orgUnit?: null | {
+                id: components["schemas"]["Id"];
+                name: string;
+            };
+            /** @description 本租户是否允许成员自建团队空间（规格 057，缺省否） */
+            teamSpacesAllowed?: boolean;
             /** @description 租户名称与工作台导航样式（规格 057；读取失败时省略，工作台按 DSH 式布局） */
             tenant?: components["schemas"]["TenantShell"];
             spaces: {
@@ -3347,6 +3370,9 @@ export interface components {
                 breakGlassMaxMinutes: number;
                 /** @description 仅靠临时授权进入该空间时为授权到期时间，否则为 null */
                 grantExpiresAt: string | null;
+                kind?: components["schemas"]["SpaceKind"];
+                /** @description 上级空间（规格 057；可能不在本人的空间列表中） */
+                parentId?: components["schemas"]["Id"] | null;
             }[];
         };
         /** @description 理由（L3 自由文本；不要填写患者姓名、证件号等标识） */
@@ -4222,6 +4248,9 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
+                    kind?: components["schemas"]["SpaceKind"];
+                    parentId?: components["schemas"]["Id"] | null;
+                    orgUnitId?: components["schemas"]["Id"] | null;
                 };
             };
         };

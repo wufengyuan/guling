@@ -283,3 +283,8 @@ html.gl-elder .gl-topbar { height: 56px; }
 html.gl-elder .gl-topbar-campus, html.gl-elder .gl-topbar-id { font-size: 17px; }
 html.gl-elder .gl-topbar-search { font-size: 15px; height: 38px; }
 html.gl-elder .gl-mono { font-size: 14px; }
+/* Spec 057 P0: the sidebar's space groups (机构 / 科室 / 团队) and 「新建空间」. */
+.gl-space-group { margin: 8px 8px 2px; color: var(--muted); font-size: 12px; }
+.gl-folder .gl-folder-parent { color: var(--muted); font-size: 12px; }
+.gl-folder-new { color: var(--muted); }
+html.gl-elder .gl-space-group { font-size: 15px; }

@@ -10,9 +10,9 @@ export class PgSpaceConfigStore implements SpaceConfigStore {
   }
   private async select(tenantId: string, spaceId: string, lock: boolean) {
     const { rows } = await this.db.withTenant(tenantId, (tx) =>
-      tx.query<{ config: Record<string, unknown>; config_revision: number }>(`select config, config_revision from spaces where id = $1${lock ? ' for update' : ''}`, [spaceId]),
+      tx.query<{ config: Record<string, unknown>; config_revision: number; kind: string }>(`select config, config_revision, kind from spaces where id = $1${lock ? ' for update' : ''}`, [spaceId]),
     );
-    return rows[0] && { raw: rows[0].config, revision: rows[0].config_revision };
+    return rows[0] && { raw: rows[0].config, revision: rows[0].config_revision, kind: rows[0].kind };
   }
   lockForUpdate(tenantId: string, spaceId: string) {
     return this.select(tenantId, spaceId, true);

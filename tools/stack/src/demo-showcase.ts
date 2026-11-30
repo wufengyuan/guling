@@ -22,6 +22,7 @@
 //   (dsh-medical-pipeline) and 基层慢病全周期管理闭环 (dsh-chronic-care-pipeline), packed from the npm registry
 //   (DEMO_NPM_REGISTRY, cached under .tmp/dsh-plugins-ext/npm-archives). A member's next new session recomposes their
 //   personal instance with the tenant installs; the tiles come from that instance.
+// - Spec 057 P0: the hospital org structure, space hierarchy and the doctor's team space (demo-seed-hospital.ts).
 // - Leftovers of `pnpm stack:smoke` in the demo tenant disabled at the end (smoke-cleanup.ts).
 // Synthetic data only. Usage: node tools/stack/src/demo-showcase.ts [--no-session] [--no-claude] [--ext <dir>]
 import { spawnSync } from 'node:child_process';
@@ -39,6 +40,7 @@ import { archiveBytes, packDir, packFromRegistry, parseSpec, type RegistryRecord
 import { cleanSmokeLeftovers, SMOKE_SPACE } from './smoke-cleanup.ts';
 import { seedMemoryDemo } from './demo-seed-memory.ts';
 import { seedQualityDemo } from './demo-seed-quality.ts';
+import { seedHospitalDemo } from './demo-seed-hospital.ts';
 
 const SPACE = '演示内科';
 /** Sample plugins for the platform market (synthetic fixtures). */
@@ -181,6 +183,15 @@ async function main(): Promise<void> {
   if (cfg.config.defaultScope !== 'space') {
     const r = await admin('PUT', `/api/admin/spaces/${spaceId}/config`, { revision: cfg.revision, config: { ...cfg.config, defaultScope: 'space' } });
     if (r.status !== 200) log(`空间默认范围未设置：${r.status}`);
+  }
+
+  // Spec 057 P0: org structure, space hierarchy and the doctor's team space (before the model routing below, so the new
+  // spaces get the demo model too; never fatal).
+  try {
+    const doctorEarly = caller(base, await loginCookie(base, tenantCode, 'doctor', doctor.password));
+    await seedHospitalDemo(admin, doctorEarly, { doctor: doctor.id, admin: me.member.id, reviewer: reviewer.id, demoSpace: spaceId }, log);
+  } catch (error) {
+    log(`医院版组织架构演示未就绪：${(error as Error).message}`);
   }
 
   // Claude (prototype period): catalog entry in both demo tenants; every demo space's default (and authoring) model.

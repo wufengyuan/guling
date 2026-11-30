@@ -9,6 +9,8 @@ export const TENANT_PAGES = [
   // Spec 056: the control plane overview and the governance pages (package A); knowledge, memory, evaluation and
   // artifacts (packages B / C / D).
   'overview', 'data-policy', 'plugin-permissions', 'approvals', 'runtime', 'knowledge', 'memory', 'evaluation', 'artifacts',
+  // Spec 057 P0: the org structure (units, members' unit and title, the team-space switch).
+  'org',
 ] as const;
 export const PLATFORM_PAGES = ['tenants', 'platform-review', 'fallback-reviews', 'package-decisions', 'revocation-requests', 'allowlist', 'data-runners'] as const;
 export type ConsolePage = (typeof TENANT_PAGES)[number] | (typeof PLATFORM_PAGES)[number];

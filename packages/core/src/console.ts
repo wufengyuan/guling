@@ -7,6 +7,7 @@ import { DomainError } from './errors.ts';
 import { classifyModelDomain } from './model-domain.ts';
 import { effectiveMaxOutputTokens, outputTokensOk } from './model-output-limits.ts';
 import { assertNotMemberReserved, assertNotProviderManaged } from './model-provider-rules.ts';
+import { teamConfigProblems } from './organization.ts';
 import type { Purpose } from './sessions.ts';
 
 export interface SpaceConfig {
@@ -99,7 +100,7 @@ export interface ConsoleExecutorHooks {
 
 export interface SpaceConfigStore {
   /** Locks the space row (inside the caller's transaction); undefined when missing or hidden by RLS. */
-  lockForUpdate(tenantId: string, spaceId: string): Promise<{ raw: Record<string, unknown>; revision: number } | undefined>;
+  lockForUpdate(tenantId: string, spaceId: string): Promise<{ raw: Record<string, unknown>; revision: number; /** Spec 057: the space kind (absent in older stores = unknown). */ kind?: string } | undefined>;
   read(tenantId: string, spaceId: string): Promise<{ raw: Record<string, unknown>; revision: number } | undefined>;
   /** Writes the config keeping reserved keys, sets revision + 1. */
   write(tenantId: string, spaceId: string, config: SpaceConfig, newRevision: number): Promise<void>;
@@ -315,6 +316,12 @@ export class ConsoleService {
       if (row.revision !== input.revision) throw new DomainError('conflict', '配置已被他人修改，请刷新后重试');
       // Rebuild from known keys only: nothing else (reserved keys included) reaches the stored config.
       const config: SpaceConfig = normaliseConfig(input.config as unknown as Record<string, unknown>);
+      // Spec 057 decision 4: a team space's data boundary is fixed (scope "own", no break-glass, no grant requests); the
+      // database check spaces_team_config is the backstop.
+      const teamProblems = row.kind === 'team' ? teamConfigProblems(config) : [];
+      if (teamProblems.length > 0) throw new DomainError('invalid', '团队空间的数据范围固定为"本人负责"，不能开放连接器工具、开启紧急访问或临时授权申请', { publicCode: 'team-space-config', details: teamProblems });
+      // Stored canonically (roles with empty lists dropped): the database check compares with an empty object.
+      if (row.kind === 'team') config.toolAllowlist = {};
       // Spec 017 AC11: nobody could review break-glass access without an auditor (no directory = none known).
       if (config.breakGlassMaxMinutes > 0 && (this.auditors === undefined || (await this.auditors.countActiveAuditors(p.tenantId)) < 1)) {
         throw new DomainError('conflict', '租户内没有状态正常的审计员，不能开启紧急访问', { publicCode: 'no-auditor' });

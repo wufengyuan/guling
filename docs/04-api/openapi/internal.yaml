@@ -357,7 +357,10 @@ paths:
       x-req: [REQ-TEN-001]
       x-authz: [space.create]
       tags: [admin]
-      description: 租户管理员创建空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
+      description: >-
+        租户管理员创建空间。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
+        规格 057：可带类型 `kind`（缺省 general）、上级空间 `parentId` 与组织单元 `orgUnitId`，规则同 `setSpacePlacement`（organization.yaml）；
+        不合规 400 `space-placement-invalid`，组织单元已绑定其他科室空间 409 `org-unit-bound`。
       requestBody:
         required: true
         content:
@@ -368,6 +371,9 @@ paths:
               required: [name]
               properties:
                 name: { type: string, minLength: 1, maxLength: 100 }
+                kind: { $ref: '#/components/schemas/SpaceKind' }
+                parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+                orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
       responses:
         '201':
           description: 已创建
@@ -428,7 +434,9 @@ paths:
       x-req: [REQ-TEN-002]
       x-authz: [space.members.manage]
       tags: [admin]
-      description: 加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
+      description: >-
+        加入空间或修改空间级角色（space_owner、member、developer 及业务角色标签）。只有租户管理员角色（及原有的空间负责人 / 审计员）；平台管理员身份不授予（规格 048）。
+        规格 057：团队空间中，租户管理员以外的人不能授予 space_owner / developer（403 `team-space-roles`），也不能添加已停用的成员（400 `team-space-roles`）。
       parameters:
         - $ref: '#/components/parameters/SpaceId'
         - $ref: '#/components/parameters/MemberId'
@@ -3742,6 +3750,9 @@ components:
         platformAdmin: { type: boolean }
         status: { $ref: '#/components/schemas/Status' }
         ssoEnabled: { type: boolean, description: 是否允许单位账号登录（规格 016） }
+        orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 所属组织单元（规格 057；未设为 null） }
+        title: { type: [string, 'null'], description: 职称（规格 057；未设为 null） }
+    SpaceKind: { type: string, enum: [general, institution, department, team], description: 空间类型（规格 057）：未分类 / 机构 / 科室 / 团队 }
     Space:
       type: object
       required: [id, name, status, configRevision]
@@ -3751,6 +3762,10 @@ components:
         status: { $ref: '#/components/schemas/Status' }
         configRevision: { type: integer }
         kernelVersion: { type: string }
+        kind: { $ref: '#/components/schemas/SpaceKind' }
+        parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 上级空间（规格 057） }
+        orgUnitId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 绑定的组织单元（科室空间，规格 057） }
+        createdBy: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 创建者（成员自建的团队空间为该成员，规格 057） }
     SpaceMember:
       type: object
       required: [spaceId, memberId, roles]
@@ -4411,6 +4426,16 @@ components:
         member: { $ref: '#/components/schemas/Member' }
         tenantId: { $ref: '#/components/schemas/Id' }
         currentSpaceId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }] }
+        orgUnit:
+          description: 本人所属组织单元（规格 057；未设为 null）
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, name]
+              properties:
+                id: { $ref: '#/components/schemas/Id' }
+                name: { type: string }
+        teamSpacesAllowed: { type: boolean, description: 本租户是否允许成员自建团队空间（规格 057，缺省否） }
         tenant: { $ref: '#/components/schemas/TenantShell', description: 租户名称与工作台导航样式（规格 057；读取失败时省略，工作台按 DSH 式布局） }
         spaces:
           type: array
@@ -4425,6 +4450,8 @@ components:
               defaultScope: { type: string, description: 空间配置的默认数据范围（own / space；其他值表示配置异常，工具调用会被拒绝） }
               breakGlassMaxMinutes: { type: integer, minimum: 0, maximum: 240, description: 紧急访问时长上限（归一化后；0 = 本空间不允许紧急访问） }
               grantExpiresAt: { oneOf: [{ type: string, format: date-time }, { type: 'null' }], description: 仅靠临时授权进入该空间时为授权到期时间，否则为 null }
+              kind: { $ref: '#/components/schemas/SpaceKind' }
+              parentId: { oneOf: [{ $ref: '#/components/schemas/Id' }, { type: 'null' }], description: 上级空间（规格 057；可能不在本人的空间列表中） }
     AccessReason: { type: string, minLength: 10, maxLength: 500, description: 理由（L3 自由文本；不要填写患者姓名、证件号等标识） }
     GrantRoles:
       type: array

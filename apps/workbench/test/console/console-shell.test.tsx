@@ -43,7 +43,7 @@ describe('AC1 控制台外壳', () => {
     owner.unmount();
     // Auditor.
     const aud = renderWith(<ConsoleApp me={withRoles(['auditor'], []) as never} />);
-    expect(labels()).toEqual(['控制面总览', '权限说明', '数据权限策略', '紧急访问', '审计']);
+    expect(labels()).toEqual(['控制面总览', '组织架构', '权限说明', '数据权限策略', '紧急访问', '审计']);
     aud.unmount();
     // Platform admin without tenant roles: the platform area with badges, no tenant review queue; fallback review only there.
     renderWith(<ConsoleApp me={withRoles([], [], true) as never} />);

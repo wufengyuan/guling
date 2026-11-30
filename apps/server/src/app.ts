@@ -28,6 +28,7 @@ import { evaluationHandlers } from './handlers/evaluation.ts';
 import { artifactHandlers } from './handlers/artifacts.ts';
 import { revealHandlers } from './handle-reveal.ts';
 import { registerOpenApi } from './openapi-routes.ts';
+import { organizationHandlers } from './handlers/organization.ts';
 
 export { SESSION_COOKIE, oidcStateCookie, requireCtx, type RequestContext, type ServerDeps, type ServerOptions } from './context.ts';
 
@@ -168,6 +169,8 @@ export async function buildApp(deps: ServerDeps, options: ServerOptions): Promis
   // Spec 056 package D: evaluation and feedback, the artifact center (their own documents).
   registerOpenApi(app, loadOpenApi('evaluation'), evaluationHandlers(deps), authenticate);
   registerOpenApi(app, loadOpenApi('artifacts'), artifactHandlers(deps), authenticate);
+  // Spec 057 P0: org structure and space hierarchy (team spaces).
+  registerOpenApi(app, loadOpenApi('organization'), organizationHandlers(deps), authenticate);
   app.get('/healthz', async () => ({ ok: true }));
   return app;
 }

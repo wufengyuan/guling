@@ -1,14 +1,14 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { DomainError, breakGlassCapOf, type Member, type Principal } from '@guling/core';
+import { DomainError, breakGlassCapOf, spaceKindOf, type Member, type Principal, type Space } from '@guling/core';
 import { SESSION_COOKIE, requireCtx, type ServerDeps, type ServerOptions } from '../context.ts';
 import type { Handler } from '../openapi-routes.ts';
 
-export const memberDto = (m: Member) => ({ id: m.id, login: m.login, displayName: m.displayName, tenantRoles: m.tenantRoles, platformAdmin: m.platformAdmin, status: m.status, ssoEnabled: m.ssoEnabled });
+export const memberDto = (m: Member) => ({ id: m.id, login: m.login, displayName: m.displayName, tenantRoles: m.tenantRoles, platformAdmin: m.platformAdmin, status: m.status, ssoEnabled: m.ssoEnabled, orgUnitId: m.orgUnitId ?? null, title: m.title ?? null });
 
 const PURPOSES = ['clinical', 'qc_audit', 'research'];
 
 /** Spec 017 AC1: members cannot read the space configuration; the workbench needs these keys. */
-async function spaceItem(deps: ServerDeps, p: Principal, s: { id: string; name: string; roles: string[] }) {
+async function spaceItem(deps: ServerDeps, p: Principal, s: Space & { roles: string[] }) {
   const raw = (await deps.access.spaceConfig(p.tenantId, s.id)) ?? {};
   const grant = p.memberships?.has(s.id) === true ? undefined : p.spaceGrants?.get(s.id);
   return {
@@ -19,6 +19,9 @@ async function spaceItem(deps: ServerDeps, p: Principal, s: { id: string; name: 
     defaultScope: raw.defaultScope === undefined ? 'own' : String(raw.defaultScope),
     breakGlassMaxMinutes: breakGlassCapOf(raw),
     grantExpiresAt: grant === undefined ? null : grant.expiresAt.toISOString(),
+    // Spec 057: the sidebar groups spaces by kind.
+    kind: spaceKindOf(s),
+    parentId: s.parentId ?? null,
   };
 }
 
@@ -27,7 +30,11 @@ async function meOf(deps: ServerDeps, p: Principal & { member: Member }, current
   const current = currentSpaceId !== null && spaces.some((s) => s.id === currentSpaceId) ? currentSpaceId : null;
   // Spec 057: the top bar and the navigation style; a read failure only drops the field (the workbench lays out DSH-style).
   const tenant = await deps.tenantShell?.get(p).catch(() => undefined);
-  return { member: memberDto(p.member), tenantId: p.tenantId, currentSpaceId: current, ...(tenant === undefined ? {} : { tenant }), spaces: await Promise.all(spaces.map((s) => spaceItem(deps, p, s))) };
+  // Spec 057 P0: the member's org unit and the tenant's team-space switch (a failure leaves the switch off: fail closed).
+  const org = await Promise.resolve()
+    .then(() => deps.tenancy.org.meExtras(p))
+    .catch(() => ({ orgUnit: null, teamSpacesAllowed: false }));
+  return { member: memberDto(p.member), tenantId: p.tenantId, currentSpaceId: current, ...org, ...(tenant === undefined ? {} : { tenant }), spaces: await Promise.all(spaces.map((s) => spaceItem(deps, p, s))) };
 }
 
 export function authHandlers(deps: ServerDeps, options: ServerOptions): Record<string, Handler> {

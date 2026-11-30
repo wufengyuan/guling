@@ -9,6 +9,7 @@ import { BreakGlassPage } from './BreakGlassPage.tsx';
 import { GrantsPage } from './GrantsPage.tsx';
 import { InstancesPage } from './InstancesPage.tsx';
 import { MembersPage } from './MembersPage.tsx';
+import { OrgPage } from './OrgPage.tsx';
 import { ModelsPage } from './ModelsPage.tsx';
 import { PermissionsPage } from './PermissionsPage.tsx';
 import { PresetsPage } from './PresetsPage.tsx';
@@ -73,6 +74,8 @@ export default function ConsoleApp({ me }: { me: Me }) {
     {
       key: 'g-members', label: '组织 · 空间 · 成员', children: [
         // Spec 048: the tenant governance pages follow the tenant admin ROLE (a platform role never implies it).
+        // Spec 057 P0: the org structure (tenant admins edit, auditors read).
+        ...(access.tenantAdmin || access.auditor ? [{ key: 'org' as const, label: '组织架构' }] : []),
         ...(access.tenantAdmin ? [{ key: 'members' as const, label: '成员' }] : []),
         ...(managed ? [{ key: 'spaces' as const, label: access.tenantAdmin ? '空间' : '我负责的空间' }] : []),
         ...(managed || access.auditor || access.platform ? [{ key: 'permissions' as const, label: '权限说明' }] : []),
@@ -182,6 +185,7 @@ export default function ConsoleApp({ me }: { me: Me }) {
         {p === 'evaluation' ? <EvaluationPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'artifacts' ? <ArtifactsPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'members' ? <MembersPage selfId={me.member.id} /> : null}
+        {p === 'org' ? <OrgPage canEdit={access.tenantAdmin} /> : null}
         {p === 'spaces' ? <SpacesPage isAdmin={access.tenantAdmin} ownedSpaces={access.ownedSpaces} /> : null}
         {p === 'grants' ? <GrantsPage /> : null}
         {p === 'permissions' ? <PermissionsPage /> : null}
