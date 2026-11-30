@@ -10,6 +10,24 @@ export const SUPERVISOR_PROMPT_VERSION = 'sv2';
 export const BATCH_MAX_CHARS = 1500;
 export const BATCH_MAX_UNITS = 40;
 export const QUEUE_GLOBAL_LIMIT = 256;
+/** Counted start-up calibration batches (the slowest sets the estimate). */
+export const CALIBRATION_SAMPLES = 3;
+const CALIBRATION_LINES = ['常规随访记录：血压平稳，继续当前方案。', '复查血常规与肝功能，结果未见明显异常。', '嘱低盐饮食，规律服药，两周后门诊复诊。', '工具定义：查询检验结果，参数为句柄与日期范围。', '系统提示：只根据给定资料回答，不编造数值。', '护理记录：夜间睡眠可，无胸闷气促。'];
+/**
+ * Synthetic calibration batch close to a full one (security review L4: a short batch would under-estimate a real one —
+ * the answer grows with the unit count): units of the sample lines up to the batch limits.
+ */
+const CALIBRATION_UNITS = (() => {
+  const out: string[] = [];
+  let size = 0;
+  for (let i = 0; out.length < BATCH_MAX_UNITS - 1; i++) {
+    const u = `${CALIBRATION_LINES[i % CALIBRATION_LINES.length]!}（${i + 1}）`;
+    if (size + u.length > BATCH_MAX_CHARS) break;
+    out.push(u);
+    size += u.length;
+  }
+  return out;
+})();
 
 export type ReviewFailure = 'busy' | 'share' | 'estimate' | 'deadline' | 'timeout' | 'backend' | 'malformed' | 'canary';
 export class ReviewFailed extends Error {
@@ -124,6 +142,9 @@ export class Supervisor {
   private running = 0;
   private directRunning = 0;
   private serviceMs: number;
+  /** Settles when the start-up calibration ends (either way); undefined when none is running. */
+  private calibrating: Promise<void> | undefined;
+  private calibrationWaiters = 0;
   private readonly sweep: NodeJS.Timeout;
 
   constructor(o: SupervisorOptions) {
@@ -160,6 +181,32 @@ export class Supervisor {
    */
   review(tenantId: string, units: string[], deadline: number): Promise<UnitVerdict[]> {
     if (units.length === 0) return Promise.resolve([]);
+    const calibrating = this.calibrating;
+    if (calibrating !== undefined) {
+      // Start-up calibration still running: admit against the measured estimate, not the default. Waiting is bounded by
+      // the caller's deadline (and the longest calibration); past it, admission runs on the default estimate and refuses
+      // (`estimate`) as before. At most globalLimit callers wait (security review L3).
+      if (this.calibrationWaiters >= this.o.globalLimit) {
+        this.o.log({ level: 'warn', event: 'supervisor.failed', reason: 'busy', tenantId });
+        return Promise.reject(new ReviewFailed('busy'));
+      }
+      this.calibrationWaiters++;
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, Math.max(0, Math.min(deadline - this.o.now(), (CALIBRATION_SAMPLES + 1) * this.o.callTimeoutMs)));
+        timer.unref();
+        void calibrating.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }).then(() => {
+        this.calibrationWaiters--;
+        return this.admit(tenantId, units, deadline);
+      });
+    }
+    return this.admit(tenantId, units, deadline);
+  }
+
+  private admit(tenantId: string, units: string[], deadline: number): Promise<UnitVerdict[]> {
     const batches = batchesOf(units);
     const tenantQueued = this.queuedBatches(tenantId);
     const total = this.queuedBatches();
@@ -239,14 +286,38 @@ export class Supervisor {
   }
 
   /**
-   * Measures the service time at start-up (a failure keeps the initial estimate). 2026-11-29: a warm-up batch first, not
-   * counted — the backend's first call after a restart includes loading the model, and counting it inflated the admission
-   * estimate so that a cold-cache first turn was refused (`estimate`). Then one counted canary-only batch.
+   * Measures the service time at start-up (a failure keeps the initial estimate). A warm-up batch first, not counted —
+   * the backend's first call after a restart includes loading the model (2026-11-29). Then CALIBRATION_SAMPLES counted
+   * batches of a typical size; the estimate is set to the slowest of them (conservative), replacing the initial default.
+   * 2026-11-30: the measurement used to be blended into the exponential average (0.8 × default + 0.2 × measured), so
+   * after calibration the estimate was still ~80 % of callTimeoutMs / 4 and a cold-cache first turn (many batches) was
+   * refused at admission (`estimate`) until about a minute of traffic had pulled the average down.
+   * Reviews that arrive while calibration runs wait for it (bounded by their own deadline) before admission.
    */
-  async calibrate(): Promise<number> {
-    const sample = ['常规随访记录：血压平稳，继续当前方案。'];
+  calibrate(): Promise<number> {
+    const run = this.measure();
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.calibrating = settled;
+    void settled.then(() => {
+      if (this.calibrating === settled) this.calibrating = undefined;
+    });
+    return run;
+  }
+
+  private async measure(): Promise<number> {
+    const sample = CALIBRATION_UNITS;
     await this.runBatch(sample, this.o.now() + this.o.callTimeoutMs, false).catch(() => undefined);
-    await this.runBatch(sample, this.o.now() + this.o.callTimeoutMs);
+    let slowest = 0;
+    for (let i = 0; i < CALIBRATION_SAMPLES; i++) {
+      const t0 = this.o.now();
+      // Any failure keeps the initial (uncalibrated) estimate.
+      await this.runBatch(sample, this.o.now() + this.o.callTimeoutMs, false);
+      slowest = Math.max(slowest, this.o.now() - t0);
+    }
+    this.serviceMs = Math.min(this.o.callTimeoutMs, Math.max(1, slowest));
     return this.serviceMs;
   }
 

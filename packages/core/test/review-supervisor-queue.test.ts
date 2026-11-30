@@ -2,7 +2,7 @@
 // another; share, estimate and global bound refuse at once; expired callers leave the queue.
 import { describe, expect, it } from 'vitest';
 import { testSuite } from '@guling/crypto';
-import { scriptedSupervisorReply, Supervisor, type SupervisorBackend } from '../src/index.ts';
+import { CALIBRATION_SAMPLES, scriptedSupervisorReply, Supervisor, type SupervisorBackend } from '../src/index.ts';
 
 const suite = testSuite();
 const SEED = new Uint8Array(32).fill(7);
@@ -105,9 +105,65 @@ describe('REQ-EGR-003 文档复核与单元队列（规格 022 安全审查 L4�
     };
     const s = new Supervisor({ backend, canarySeed: SEED, suite, callTimeoutMs: 1000, initialServiceMs: 50 });
     const ms = await s.calibrate();
-    expect(n).toBe(2);
-    // Only the warm call is counted: 0.8 × 50 + 0.2 × ~5 (the 300 ms load would have given ≥ 100).
+    expect(n).toBe(1 + CALIBRATION_SAMPLES);
+    // Only the warm calls are counted (the 300 ms load would have given ≥ 300).
     expect(ms).toBeLessThan(60);
+    s.close();
+  });
+
+  it('REQ-EGR-003 启动标定以实测值取代默认估计：冷缓存的多批首轮复核不再被 estimate 拒绝（2026-11-30）', async () => {
+    // Default estimate callTimeoutMs / 4 = 1000 ms; a fast backend (sim) answers in ~2 ms.
+    const s = new Supervisor({ backend: timed(2), canarySeed: SEED, suite, callTimeoutMs: 4000 });
+    expect(s.batchServiceMs).toBe(1000);
+    // Before calibration, 8 batches × 1000 ms cannot fit a 5 s deadline: refused (as on the test server after a deploy).
+    await expect(s.review(A, units(8, '租户A'), Date.now() + 5000)).rejects.toMatchObject({ reason: 'estimate' });
+    const ms = await s.calibrate();
+    // The measurement replaces the default (it used to be blended: 0.8 × 1000 + 0.2 × 2 ≈ 801).
+    expect(ms).toBeLessThan(100);
+    expect(s.batchServiceMs).toBe(ms);
+    await expect(s.review(A, units(8, '租户A'), Date.now() + 5000)).resolves.toHaveLength(8);
+    s.close();
+  });
+
+  it('REQ-EGR-003 标定进行中到达的复核等待标定完成再按实测值准入（以自身截止时间为限）', async () => {
+    let n = 0;
+    const backend: SupervisorBackend = {
+      async complete(req) {
+        // Model load on the first call.
+        await new Promise((r) => setTimeout(r, n++ === 0 ? 150 : 2));
+        return scriptedSupervisorReply(req.user, SEED, (k, d) => suite.hmac(k, d)).text;
+      },
+    };
+    const s = new Supervisor({ backend, canarySeed: SEED, suite, callTimeoutMs: 4000 });
+    const calibrated = s.calibrate();
+    // Arrives while calibrating: admitted after it, against the measured estimate.
+    await expect(s.review(A, units(8, '租户A'), Date.now() + 5000)).resolves.toHaveLength(8);
+    await calibrated;
+    s.close();
+  });
+
+  it('REQ-EGR-003 标定失败保留默认估计，准入仍按默认估计拒绝（失败即拒绝）', async () => {
+    const backend: SupervisorBackend = {
+      complete: () => Promise.reject(new Error('unreachable')),
+    };
+    const s = new Supervisor({ backend, canarySeed: SEED, suite, callTimeoutMs: 4000 });
+    await expect(s.calibrate()).rejects.toMatchObject({ reason: 'backend' });
+    expect(s.batchServiceMs).toBe(1000);
+    await expect(s.review(A, units(8, '租户A'), Date.now() + 5000)).rejects.toMatchObject({ reason: 'estimate' });
+    s.close();
+  });
+
+  it('REQ-EGR-003 标定中途变慢：取最慢一次，偏保守', async () => {
+    let n = 0;
+    const backend: SupervisorBackend = {
+      async complete(req) {
+        n++;
+        await new Promise((r) => setTimeout(r, n === 3 ? 120 : 2));
+        return scriptedSupervisorReply(req.user, SEED, (k, d) => suite.hmac(k, d)).text;
+      },
+    };
+    const s = new Supervisor({ backend, canarySeed: SEED, suite, callTimeoutMs: 4000 });
+    expect(await s.calibrate()).toBeGreaterThanOrEqual(110);
     s.close();
   });
 });
