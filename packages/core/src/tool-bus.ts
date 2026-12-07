@@ -481,8 +481,6 @@ export function authoringToolAllowed(allowlist: readonly { entryId: string; tool
 
 /** Spec 039 fixed refusal texts (docs/04-api/mcp/guling-tools.md "个人实例"). */
 export const OUTSIDE_TURN_TEXT = '当前不在对话回合中，工具调用被拒绝';
-/** Spec 057 P0-3: an activity summary session reads only its prompt. */
-export const SUMMARY_SESSION_TEXT = '活动汇总会话不调用任何工具';
 export const EGRESS_FLAG_STALE_TEXT = '插件或空间数据源已变化，请重启实例后再使用该工具';
 
 /** Text of the tool bus's own refusal after the PDP (spec 036 AC4, reason `preset`). */
@@ -564,12 +562,6 @@ export class ToolBusService {
   private readonly backends: BackendDomains;
   /** Spec 056 P1: the knowledge base read port of `kb_search` (absent: the tool is hidden and refused). */
   private readonly knowledge: KbAgentSearchPort | undefined;
-  private readonly toolFreeSession: ((tenantId: string, sessionId: string) => Promise<boolean>) | undefined;
-  /** Spec 057 P0-3: true when the session's tool calls are all refused (lookup failure counts as refused). */
-  private async toolFree(ctx: CredentialContext): Promise<boolean> {
-    if (this.toolFreeSession === undefined) return false;
-    return this.toolFreeSession(ctx.tenantId, ctx.sessionId).catch(() => true);
-  }
   /** Spec 044 security L4: catalog cache by mount and generation. */
   private readonly dataCatalogs = new Map<string, { generation: number; tools: DataToolDescriptor[] }>();
 
@@ -619,15 +611,9 @@ export class ToolBusService {
     backends?: BackendDomains;
     /** Spec 056 P1: the space knowledge base behind the built-in `kb_search` (absent: the tool is hidden and refused). */
     knowledge?: KbAgentSearchPort;
-    /**
-     * Spec 057 P0-3 (security review H1): sessions opened for an activity summary — every tool call of theirs is refused
-     * (the summary reads only its prompt). A failed lookup refuses too.
-     */
-    toolFreeSession?: (tenantId: string, sessionId: string) => Promise<boolean>;
   }) {
     this.executors = deps.executors;
     this.knowledge = deps.knowledge;
-    this.toolFreeSession = deps.toolFreeSession;
     this.backends = deps.backends ?? new Map();
     this.credentials = deps.credentials;
     this.tenancy = deps.tenancy;
@@ -891,7 +877,6 @@ export class ToolBusService {
       const refused = await this.executorPrecheck(r.state, toolName);
       if (refused !== undefined) return refused;
     }
-    if (await this.toolFree(ctx)) return this.personalDenied(ctx, toolName, 'summary-session', SUMMARY_SESSION_TEXT, r.state);
     // Spec 039 AC9: the service-layer turn gate is authoritative (the MCP transport gate is only a first filter).
     if (r.state?.personal !== undefined && !r.state.personal.turnActive) return this.personalDenied(ctx, toolName, 'outside-turn', OUTSIDE_TURN_TEXT, r.state);
     // Spec 044 (coordinator decision 3): per-session limits over every personal / authoring tools/call.
@@ -1124,7 +1109,7 @@ export class ToolBusService {
   }
 
   /** Spec 039: `tool.denied` with a reason (audit first, fail closed), then the fixed text. */
-  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance' | 'rate-limited' | 'rate-unavailable' | 'statistical-nonprod' | 'summary-session', text: string, state?: CallState): Promise<ToolCallResult> {
+  private async personalDenied(ctx: CredentialContext, tool: string, reason: 'outside-turn' | 'egress-flag-stale' | 'executor-in-personal-instance' | 'rate-limited' | 'rate-unavailable' | 'statistical-nonprod', text: string, state?: CallState): Promise<ToolCallResult> {
     // Spec 044 security L3: a storm of the same denial is audited once per minute; the rest is counted and summarised.
     if (await this.throttled(ctx, reason, 'guling')) return fail(text);
     try {
@@ -1741,8 +1726,6 @@ export class ToolBusService {
     if (r.invalid || r.mismatch !== undefined || r.state === undefined) return this.dataDenied(ctx, r.state, base, 'tool-not-found');
     const state = r.state;
     if (state.authoring !== undefined) return this.dataDenied(ctx, state, base, 'data-not-in-authoring');
-    // Spec 057 P0-3: an activity summary session calls no data tool.
-    if (await this.toolFree(ctx)) return this.dataDenied(ctx, state, base, 'tool-not-found');
     const ex = state.executor;
     if ((state.personal === undefined && ex === undefined) || this.data === undefined || !MOUNT_ID.test(mountId)) return this.dataDenied(ctx, state, base, 'tool-not-found');
     if (ex !== undefined) Object.assign(base, { origin: 'executor', parentSessionId: ctx.parentSessionId, executorId: ex.id });
